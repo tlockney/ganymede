@@ -186,6 +186,15 @@ impl ExecutionHistory {
         }
     }
 
+    /// Whether any record is still `running`.
+    #[cfg(all(feature = "subprocess", unix))]
+    pub(crate) fn any_running(&self) -> bool {
+        let h = self.0.lock().unwrap();
+        h.entries
+            .iter()
+            .any(|e| e.record.status == ExecutionStatus::Running)
+    }
+
     /// Return up to `limit` execution records for this kernel, newest first.
     pub fn list(&self, limit: usize) -> Vec<KernelExecution> {
         let h = self.0.lock().unwrap();
@@ -318,6 +327,19 @@ mod tests {
         );
         assert_eq!(all.last().unwrap().execution_id, "exec-25");
         assert_eq!(history.list(5).len(), 5);
+    }
+
+    #[cfg(all(feature = "subprocess", unix))]
+    #[test]
+    fn restored_records_keep_within_the_capacity() {
+        let old = ExecutionHistory::default();
+        for id in ["a", "b", "c"] {
+            old.start("k1", id, None, None, None);
+        }
+        let new = ExecutionHistory::new(2);
+        new.restore(old.list_with_seq());
+        let ids: Vec<_> = new.list(10).into_iter().map(|r| r.execution_id).collect();
+        assert_eq!(ids, ["c", "b"]);
     }
 
     #[test]

@@ -21,7 +21,7 @@ use tokio::sync::{watch, Notify};
 #[cfg(all(feature = "subprocess", unix))]
 mod handoff;
 #[cfg(all(feature = "subprocess", unix))]
-pub use handoff::KernelState;
+pub use handoff::{HandOff, KernelState};
 
 /// Launches tried before a kernel that never answers counts as failed.
 const START_ATTEMPTS: u32 = 3;
@@ -206,6 +206,9 @@ pub struct RunningKernel {
     pub(crate) lifecycle: Arc<tokio::sync::Mutex<()>>,
     last_activity: Mutex<String>,
     execution_state: Mutex<String>,
+    /// `execution_state` is what an adoption put there, and the kernel has
+    /// not reported one since. Written under that field's lock.
+    assumed_state: AtomicBool,
     /// Shell requests clients have sent that the current session has not
     /// answered, oldest first. Answered for the kernel if it crashes.
     unanswered: Mutex<VecDeque<Header>>,
@@ -317,7 +320,9 @@ impl RunningKernel {
     }
 
     fn set_state(&self, state: &str) {
-        *self.execution_state.lock().unwrap() = state.to_string();
+        let mut current = self.execution_state.lock().unwrap();
+        self.assumed_state.store(false, Ordering::SeqCst);
+        *current = state.to_string();
     }
 
     /// Pump one session's traffic to the clients, tracking activity, until
@@ -577,6 +582,81 @@ struct Core {
     /// What `/api/kernelspecs` says about the gateway. Unset, the answer
     /// has no `gateway` key.
     gateway: OnceLock<Arc<dyn GatewayStatus>>,
+    gate: Arc<LaunchGate>,
+}
+
+/// Who is launching, and whether anyone may (see
+/// [`KernelManager::hold_launches`]).
+#[derive(Default)]
+struct LaunchGate(Mutex<Gate>);
+
+#[derive(Default)]
+struct Gate {
+    holds: usize,
+    /// The kernel id of each launch in flight.
+    launching: Vec<String>,
+}
+
+/// One launch in flight, which [`Core::launch`] takes as proof that it was
+/// let through.
+struct Launching {
+    gate: Arc<LaunchGate>,
+    id: String,
+}
+
+impl LaunchGate {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Gate> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Let a launch of kernel `id` through, unless launches are held.
+    fn begin(self: &Arc<Self>, id: &str) -> Result<Launching> {
+        let mut gate = self.lock();
+        if gate.holds > 0 {
+            return Err(ApiError::new(503, "the server is restarting"));
+        }
+        Ok(self.enter(&mut gate, id))
+    }
+
+    /// Another attempt of a launch let through before, by a boot: its
+    /// kernel counts as busy until the boot ends, so this can't follow a
+    /// hold that found nothing busy.
+    fn again(self: &Arc<Self>, id: &str) -> Launching {
+        self.enter(&mut self.lock(), id)
+    }
+
+    fn enter(self: &Arc<Self>, gate: &mut Gate, id: &str) -> Launching {
+        gate.launching.push(id.to_string());
+        Launching {
+            gate: self.clone(),
+            id: id.to_string(),
+        }
+    }
+
+    #[cfg_attr(not(all(feature = "subprocess", unix)), allow(dead_code))]
+    fn launching(&self) -> Vec<String> {
+        self.lock().launching.clone()
+    }
+}
+
+impl Drop for Launching {
+    fn drop(&mut self) {
+        let mut gate = self.gate.lock();
+        if let Some(i) = gate.launching.iter().position(|id| *id == self.id) {
+            gate.launching.swap_remove(i);
+        }
+    }
+}
+
+/// While one is held, the manager launches nothing: see
+/// [`KernelManager::hold_launches`].
+#[must_use = "launches are held only until this is dropped"]
+pub struct LaunchHold(Arc<LaunchGate>);
+
+impl Drop for LaunchHold {
+    fn drop(&mut self) {
+        self.0.lock().holds -= 1;
+    }
 }
 
 /// Logs kept for kernels that have been shut down or left dead.
@@ -729,6 +809,7 @@ impl KernelManager {
                 ended: Mutex::default(),
                 host: OnceLock::new(),
                 gateway: OnceLock::new(),
+                gate: Arc::default(),
             }),
             in_flight: Arc::default(),
             started: now_iso(),
@@ -737,6 +818,19 @@ impl KernelManager {
 
     pub fn config(&self) -> &KernelManagerConfig {
         &self.core.config
+    }
+
+    /// Launch nothing until the returned hold, and every other, is dropped.
+    /// Meanwhile a start or restart fails with 503 before it touches
+    /// anything, and a kernel that crashes is not restarted: it is left
+    /// dead. A kernel still starting goes on starting, retries included.
+    ///
+    /// For a host about to hand its kernels to a new image: take the hold,
+    /// then wait for `busy` to be empty. From then until the hold drops
+    /// nothing is launched, so `hand_off` sees every process there is.
+    pub fn hold_launches(&self) -> LaunchHold {
+        self.core.gate.lock().holds += 1;
+        LaunchHold(self.core.gate.clone())
     }
 
     /// Report `status` as the gateway's in `/api/kernelspecs`, beside the
@@ -863,6 +957,8 @@ impl KernelManager {
         }
         let spec = self.specs.get(&name)?;
         let id = uuid::Uuid::new_v4().to_string();
+        // Held until the kernel is listed, so `busy` can't miss it.
+        let launching = self.core.gate.begin(&id)?;
         // Register the launch before resolving `cwd` so a concurrent
         // `shutdown_for_mount` waits until this kernel is inserted (or fails
         // to resolve) before detaching the mount (#1013).
@@ -877,7 +973,14 @@ impl KernelManager {
         let log = Arc::new(KernelLog::default());
         let (session, launched) = self
             .core
-            .launch(&spec, cwd.clone(), session_name.clone(), &env, &id, &log)
+            .launch(
+                &spec,
+                cwd.clone(),
+                session_name.clone(),
+                &env,
+                &log,
+                &launching,
+            )
             .await?;
         let provider = launched.process.is_provider();
         let kernel = Arc::new(RunningKernel {
@@ -899,6 +1002,7 @@ impl KernelManager {
             lifecycle: Arc::default(),
             last_activity: Mutex::new(now_iso()),
             execution_state: Mutex::new("starting".into()),
+            assumed_state: AtomicBool::new(false),
             unanswered: Mutex::default(),
             crashes: Mutex::default(),
             losses: Mutex::default(),
@@ -1125,6 +1229,8 @@ impl KernelManager {
     /// On failure the kernel is reported dead and removed.
     pub async fn restart(&self, id: &str) -> Result<KernelModel> {
         let kernel = self.get(id)?;
+        // Before anything is stopped: a restart refused now changes nothing.
+        let launching = self.core.gate.begin(id)?;
         // A start still waiting for its kernel to answer stops: this
         // restart replaces that kernel anyway. The value is taken now, not
         // once the lock is held, so a shutdown or restart that queues
@@ -1153,7 +1259,7 @@ impl KernelManager {
         // path. Dropping the old launch removes that file; do it before the
         // new kernel can read it, not after.
         kernel.launched.lock().unwrap().take();
-        if let Err(e) = self.core.relaunch(&kernel).await {
+        if let Err(e) = self.core.relaunch(&kernel, &launching).await {
             tracing::warn!(kernel = %id, "kernel failed to restart: {e}");
             kernel.booting.store(false, Ordering::SeqCst);
             kernel.remove_dead(&self.core, None);
@@ -1389,7 +1495,11 @@ impl Core {
         kernel.announce("status", status);
         kernel.set_state("restarting");
         kernel.launched.lock().unwrap().take();
-        if let Err(e) = self.relaunch(&kernel).await {
+        let relaunched = match self.gate.begin(&kernel.id) {
+            Ok(launching) => self.relaunch(&kernel, &launching).await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = relaunched {
             tracing::warn!(kernel = %kernel.id, "kernel failed to restart: {e}");
             kernel.booting.store(false, Ordering::SeqCst);
             kernel.remove_dead(&self, None);
@@ -1469,7 +1579,8 @@ impl Core {
                 "the kernel failed to start ({e}); launching it again"
             ));
             attempt += 1;
-            if let Err(e) = self.relaunch(kernel).await {
+            let launching = self.gate.again(&kernel.id);
+            if let Err(e) = self.relaunch(kernel, &launching).await {
                 break Err(e);
             }
         };
@@ -1540,7 +1651,11 @@ impl Core {
     }
 
     /// Launch a new session for `kernel` and pump it to the clients.
-    async fn relaunch(self: &Arc<Self>, kernel: &Arc<RunningKernel>) -> Result<()> {
+    async fn relaunch(
+        self: &Arc<Self>,
+        kernel: &Arc<RunningKernel>,
+        launching: &Launching,
+    ) -> Result<()> {
         let session_name = kernel.session_name.lock().unwrap().clone();
         let (session, launched) = self
             .launch(
@@ -1548,8 +1663,8 @@ impl Core {
                 kernel.cwd.clone(),
                 session_name,
                 &kernel.env,
-                &kernel.id,
                 &kernel.log,
+                launching,
             )
             .await?;
         let is_provider = launched.process.is_provider();
@@ -1575,14 +1690,16 @@ impl Core {
         }
     }
 
+    /// The only launch there is: `launching` shows the [`LaunchGate`] let
+    /// it through.
     async fn launch(
         &self,
         spec: &Kernelspec,
         cwd: Option<PathBuf>,
         session_name: Option<String>,
         env: &[(String, String)],
-        id: &str,
         log: &Arc<KernelLog>,
+        launching: &Launching,
     ) -> Result<(KernelSession, LaunchedKernel)> {
         let mut vars = env.to_vec();
         if let Some(n) = session_name {
@@ -1595,7 +1712,7 @@ impl Core {
                 LaunchOptions {
                     cwd,
                     env: vars,
-                    kernel_id: Some(id.to_string()),
+                    kernel_id: Some(launching.id.clone()),
                     quiet: self.config.quiet,
                     // A server runs many kernels on one stderr.
                     prefix_output: true,

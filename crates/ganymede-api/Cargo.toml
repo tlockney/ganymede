@@ -29,6 +29,7 @@ futures.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
 # tests/handoff.rs, whose kernel is this test binary.
 zeromq.workspace = true

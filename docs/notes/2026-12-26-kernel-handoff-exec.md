@@ -24,10 +24,26 @@ not use it yet (#1307).
   before it can fail, so both are restored after a failure.
 - tokio can't wait on a child it didn't spawn: each adopted kernel gets a
   thread blocked in `waitpid`.
-- An adopted kernel may be in the middle of a cell, so it is nudged until it
-  answers or dies, never given up on. Clients' messages wait meanwhile, as
-  they do during a start, so a cell waiting for input can only be
-  interrupted.
+- A handoff names pipes by fd number, so `hand_off` gives the caller its own
+  duplicates of them to hold until the `exec`. Without that, a kernel ending
+  meanwhile frees its numbers, and the `exec` would keep whatever reused them.
+- `busy()` can only see what exists, so a host first takes
+  `KernelManager::hold_launches` and then waits for `busy()` to be empty.
+  While held, a start or restart is a 503 before it touches anything, and a
+  crashed kernel is left dead, even if the `exec` then fails. A kernel that
+  is still starting keeps its retries, since it counts as busy.
+- After the `exec`, a child that can't be taken over is killed and reaped:
+  nothing else would ever end it, and it may hold pipes nobody reads. The
+  exception is an fd that is close-on-exec, which means this image opened
+  it: the handoff is refused and nothing is touched. A kernel reaped before
+  the `exec` still has its pipes closed and connection file removed.
+- An adopted kernel may be in the middle of a cell, so it is waited for until
+  it answers or dies, never given up on. Once the startup timeout has passed,
+  one `kernel_info_request` waits for it, so that requests don't pile up in
+  its queue. Clients' messages wait meanwhile, as they do during a start, so
+  a cell waiting for input can only be interrupted.
+- A limit: until an adopted kernel answers, `wait_started` blocks and the
+  cell it was running can't call the host API (#1309).
 - A kernel that ended between the handoff and the adoption is left out, not
   restarted. Its log says why.
 - The exec test is `crates/ganymede-api/tests/handoff.rs`, with its own

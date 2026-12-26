@@ -1,9 +1,10 @@
 //! Keeping launched kernels while the host replaces itself (#1306).
 //!
-//! The host takes a [`KernelHandoff`] from each kernel
-//! ([`LaunchedKernel::hand_off`]), writes them somewhere the new image can
-//! read, and calls [`exec`], which keeps the process id, the children and
-//! the kernels' pipes. The new image gives each back to [`adopt`].
+//! The host takes a [`KernelHandoff`] from each kernel, with duplicates of
+//! its pipes ([`LaunchedKernel::hand_off`]), writes the handoffs somewhere
+//! the new image can read, and calls [`exec`] with the duplicates, which
+//! keeps the process id, the children and those pipes. The new image gives
+//! each handoff back to [`adopt`].
 //!
 //! On Linux a kernel asks for `SIGKILL` when the *thread* that forked it
 //! ends (`PR_SET_PDEATHSIG`), and an `exec` ends every thread but the one
@@ -18,15 +19,17 @@ use crate::process::{self, ChildProcess, KeptPipes, Pipe, Readers};
 use crate::{Error, LaunchOptions, LaunchedKernel, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use std::os::fd::{AsFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::{oneshot, watch};
 
-/// A kernel process: its id and the read ends of the pipes on its stdout
-/// and stderr, which must stay open or its next write ends it (`SIGPIPE`).
+/// A kernel process: its id and the fd numbers of the read ends of the
+/// pipes on its stdout and stderr, which must stay open or its next write
+/// ends it (`SIGPIPE`). The numbers are those of the [`OwnedFd`]s given with
+/// it, so they name these pipes while those are held.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProcessHandoff {
     pub pid: u32,
@@ -46,25 +49,22 @@ pub struct KernelHandoff {
     pub interrupt_mode: InterruptMode,
 }
 
-impl KernelHandoff {
-    /// The fds [`exec`] must keep open for this kernel.
-    pub fn fds(&self) -> impl Iterator<Item = RawFd> {
-        [self.process.stdout, self.process.stderr]
-            .into_iter()
-            .flatten()
-    }
-}
-
 impl LaunchedKernel {
-    /// What a new image needs to take this kernel over, or `None` when it
-    /// can't be: no process of the host's own, no connection file, or the
-    /// process has exited. Changes nothing.
-    pub fn hand_off(&self) -> Option<KernelHandoff> {
-        Some(KernelHandoff {
-            process: self.process.hand_off()?,
-            connection_file: self.connection_file.clone()?,
+    /// What a new image needs to take this kernel over, and new duplicates,
+    /// close-on-exec, of its pipes: keep them until they are passed to
+    /// [`exec`], or drop them to give the handoff up. `None` when the kernel
+    /// can't be handed off: no process of the host's own, no connection
+    /// file, the process has exited, or a pipe can't be duplicated. Changes
+    /// nothing else.
+    pub fn hand_off(&self) -> Option<(KernelHandoff, Vec<OwnedFd>)> {
+        let connection_file = self.connection_file.clone()?;
+        let (process, pipes) = self.process.hand_off()?;
+        let handoff = KernelHandoff {
+            process,
+            connection_file,
             interrupt_mode: self.interrupt_mode,
-        })
+        };
+        Some((handoff, pipes))
     }
 }
 
@@ -90,13 +90,22 @@ fn refused(why: String) -> Error {
 /// `output` apply, as at launch.
 ///
 /// Call it for every handoff before starting any process: the kept pipes
-/// are inherited by children until they are adopted.
+/// are inherited by children until they are adopted, and a pid that had been
+/// reaped could be a new child's.
 ///
 /// The pid must be a child of this process, and each fd a pipe or socket
-/// that was inherited across an `exec` and not adopted yet; otherwise this
-/// fails and neither signals the process nor closes an fd. For a child
-/// that has already exited it returns [`Error::KernelDied`], having ended
-/// what was left in its process group and removed its connection file.
+/// that was inherited across the `exec`. On failure:
+///
+/// - For an impossible pid, one already adopted, or an fd that is
+///   close-on-exec (this image opened it, so it launched that kernel, or has
+///   adopted it), nothing is signalled, closed or removed.
+/// - Otherwise the handoff is spent: its inherited pipes are closed and its
+///   connection file removed. A process that is not a child of this one (it
+///   was reaped before the `exec`) is not signalled.
+/// - A child that has already exited gives [`Error::KernelDied`], and what
+///   was left in its process group is killed.
+/// - A running child that can't be taken over is killed, with its group, and
+///   reaped, since nothing else would ever end it.
 pub async fn adopt(handoff: KernelHandoff, opts: LaunchOptions) -> Result<LaunchedKernel> {
     let KernelHandoff {
         process: ProcessHandoff {
@@ -115,37 +124,53 @@ pub async fn adopt(handoff: KernelHandoff, opts: LaunchOptions) -> Result<Launch
     if running.contains(&pid) {
         return Err(refused(format!("process {pid} is already adopted")));
     }
+    if let Some(fd) = [stdout, stderr]
+        .into_iter()
+        .flatten()
+        .find(|&fd| is_cloexec(fd))
+    {
+        return Err(refused(format!(
+            "fd {fd} of process {pid} was not inherited, or is already adopted"
+        )));
+    }
+    // Owned from here, so every way out below closes them.
+    let own = |fd: Option<RawFd>| {
+        fd.map(|fd| {
+            inherited_pipe(fd)
+                .and_then(|()| take(fd).map_err(|_| "could not be made close-on-exec"))
+                .map_err(|why| refused(format!("fd {fd} of process {pid} {why}")))
+        })
+        .transpose()
+    };
+    let out = own(stdout);
+    let err = if stdout.is_some() && stdout == stderr {
+        Err(refused(format!(
+            "process {pid} names one fd for both its pipes"
+        )))
+    } else {
+        own(stderr)
+    };
     let exited = match try_wait(pid) {
         Ok(status) => status.is_some(),
         Err(e) => {
+            let _ = std::fs::remove_file(&connection_file);
             return Err(refused(format!(
                 "process {pid} is not a child of this process: {e}"
-            )))
+            )));
         }
     };
     if exited {
         process::kill_group(pid);
-        for fd in [stdout, stderr].into_iter().flatten() {
-            if inherited_pipe(fd).is_ok() {
-                // Owned so as to be closed.
-                drop(take(fd));
-            }
-        }
         let _ = std::fs::remove_file(&connection_file);
         return Err(Error::KernelDied);
     }
+    // From here the child is ours and running: every failure ends it.
+    let unadopted = Unadopted {
+        pid,
+        connection_file: &connection_file,
+    };
+    let (stdout, stderr) = (out?, err?);
     let connection = process::read_connection_file(&connection_file)?;
-    // Both are checked before either is taken.
-    for fd in [stdout, stderr].into_iter().flatten() {
-        inherited_pipe(fd).map_err(|why| refused(format!("fd {fd} of process {pid} {why}")))?;
-    }
-    if stdout.is_some() && stdout == stderr {
-        return Err(refused(format!(
-            "process {pid} names one fd for both its pipes"
-        )));
-    }
-    let stdout = stdout.map(take).transpose()?;
-    let stderr = stderr.map(take).transpose()?;
     let pipes = KeptPipes::keep(
         stdout.as_ref().map(|fd| fd.as_fd()),
         stderr.as_ref().map(|fd| fd.as_fd()),
@@ -158,14 +183,6 @@ pub async fn adopt(handoff: KernelHandoff, opts: LaunchOptions) -> Result<Launch
         .map(|fd| tokio::process::ChildStderr::from_std(fd.into()))
         .transpose()?
         .map(|p| Box::pin(p) as Pipe);
-    let readers = Readers::start(
-        stdout,
-        stderr,
-        opts.kernel_id.as_deref().unwrap_or_default(),
-        opts.prefix_output,
-        opts.quiet,
-        opts.output,
-    );
 
     let (exit_tx, exit_rx) = watch::channel(None);
     let (status_tx, status_rx) = oneshot::channel();
@@ -181,8 +198,18 @@ pub async fn adopt(handoff: KernelHandoff, opts: LaunchOptions) -> Result<Launch
             adopted().remove(&pid);
             let _ = status_tx.send(status);
         })?;
+    // The waiter owns the child now.
+    std::mem::forget(unadopted);
     running.insert(pid);
     drop(running);
+    let readers = Readers::start(
+        stdout,
+        stderr,
+        opts.kernel_id.as_deref().unwrap_or_default(),
+        opts.prefix_output,
+        opts.quiet,
+        opts.output,
+    );
     tokio::spawn(async move {
         let status = status_rx.await.ok().flatten();
         process::after_reap(pid, status, readers, exit_tx).await;
@@ -195,6 +222,27 @@ pub async fn adopt(handoff: KernelHandoff, opts: LaunchOptions) -> Result<Launch
         process: Arc::new(ChildProcess::adopted(pid, exit_rx, reaped, pipes)),
         interrupt_mode,
     })
+}
+
+/// A running child of this process that [`adopt`] has not finished taking
+/// over. Dropped, it ends the child and its group and removes its connection
+/// file.
+struct Unadopted<'a> {
+    pid: u32,
+    connection_file: &'a Path,
+}
+
+impl Drop for Unadopted<'_> {
+    fn drop(&mut self) {
+        process::kill_group(self.pid);
+        // SAFETY: `kill` takes no pointers, and `pid` is a child not yet
+        // reaped, so it names that process and no other.
+        unsafe {
+            libc::kill(self.pid as libc::pid_t, libc::SIGKILL);
+        }
+        wait(self.pid);
+        let _ = std::fs::remove_file(self.connection_file);
+    }
 }
 
 /// `waitpid` without blocking: the status of an exited child, reaping it,
@@ -228,9 +276,16 @@ fn waitpid(pid: u32, flags: libc::c_int) -> std::io::Result<Option<std::process:
     }
 }
 
+/// Whether `fd` is open and close-on-exec, as every fd Rust opens is, and
+/// one [`take`] has taken.
+fn is_cloexec(fd: RawFd) -> bool {
+    // SAFETY: F_GETFD takes no argument and only reads the fd's flags.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    flags >= 0 && flags & libc::FD_CLOEXEC != 0
+}
+
 /// Check that `fd` is a pipe or socket this process inherited and owns
-/// nowhere else: not a standard stream, and not close-on-exec, which every
-/// fd Rust opens is, as is one [`take`] has taken.
+/// nowhere else: not a standard stream, and not close-on-exec.
 fn inherited_pipe(fd: RawFd) -> std::result::Result<(), &'static str> {
     if fd <= 2 {
         return Err("is not a kernel's pipe");
@@ -245,9 +300,7 @@ fn inherited_pipe(fd: RawFd) -> std::result::Result<(), &'static str> {
     if kind != libc::S_IFIFO && kind != libc::S_IFSOCK {
         return Err("is not a pipe");
     }
-    // SAFETY: F_GETFD takes no argument and only reads the fd's flags.
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
-    if flags < 0 || flags & libc::FD_CLOEXEC != 0 {
+    if is_cloexec(fd) {
         return Err("was not inherited, or is already adopted");
     }
     Ok(())
@@ -283,45 +336,42 @@ fn set_cloexec(fd: RawFd, on: bool) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Replace this process's program with `cmd`, same process id, keeping the
-/// fds in `keep` open: pass [`KernelHandoff::fds`] of every handoff. One
-/// closed since, its kernel having ended, is passed over. It returns only
-/// on failure, with every kernel still owned by this image.
+/// Replace this process's program with `cmd`, same process id, keeping
+/// `pipes` open: pass what [`LaunchedKernel::hand_off`] gave with every
+/// handoff. Owning them is what keeps their numbers, which the handoffs
+/// name, from being reused meanwhile, even when a kernel ends. It returns
+/// only on failure, with `pipes` closed and every kernel still owned by this
+/// image.
 ///
 /// Nothing is dropped or flushed. `cmd` should not redirect stdio, which
 /// would be replaced even if the `exec` then failed.
 ///
 /// On Linux it fails, leaving everything running, when an adopted kernel
 /// would not survive it: see [`host_kernels_on_this_thread`].
-pub async fn exec(cmd: std::process::Command, keep: Vec<RawFd>) -> std::io::Error {
+pub async fn exec(cmd: std::process::Command, pipes: Vec<OwnedFd>) -> std::io::Error {
     #[cfg(target_os = "linux")]
     {
-        process::spawner::exec(cmd, keep).await
+        process::spawner::exec(cmd, pipes).await
     }
     #[cfg(not(target_os = "linux"))]
     {
-        // Held so no kernel spawned meanwhile inherits the kept fds.
+        // Held so no kernel spawned meanwhile inherits the pipes.
         let _guard = process::SPAWN_FD_LOCK
             .write()
             .unwrap_or_else(|e| e.into_inner());
-        exec_here(cmd, keep)
+        exec_here(cmd, pipes)
     }
 }
 
 /// [`exec`], on the calling thread.
-pub(crate) fn exec_here(mut cmd: std::process::Command, keep: Vec<RawFd>) -> std::io::Error {
-    let inherit = keep.clone();
+pub(crate) fn exec_here(mut cmd: std::process::Command, pipes: Vec<OwnedFd>) -> std::io::Error {
+    let inherit: Vec<RawFd> = pipes.iter().map(|fd| fd.as_raw_fd()).collect();
     // SAFETY: the closure calls only `fcntl`, which is async-signal-safe,
     // and allocates nothing. (`exec` runs it in this process, unforked.)
     unsafe {
         cmd.pre_exec(move || {
             for &fd in &inherit {
-                match set_cloexec(fd, false) {
-                    // A kernel that ended since its handoff was taken: its
-                    // pipes are closed, and `adopt` will leave it out.
-                    Err(e) if e.raw_os_error() == Some(libc::EBADF) => {}
-                    other => other?,
-                }
+                set_cloexec(fd, false)?;
             }
             Ok(())
         });
@@ -337,6 +387,9 @@ pub(crate) fn exec_here(mut cmd: std::process::Command, keep: Vec<RawFd>) -> std
 
     let error = cmd.exec();
 
+    // Their close-on-exec flag is cleared, so they go before a kernel can
+    // be forked and inherit them.
+    drop(pipes);
     if saved {
         // SAFETY: `sigpipe` is the action read above.
         unsafe {
@@ -346,14 +399,6 @@ pub(crate) fn exec_here(mut cmd: std::process::Command, keep: Vec<RawFd>) -> std
     if let Some(cwd) = cwd {
         if let Err(e) = std::env::set_current_dir(&cwd) {
             tracing::warn!("could not return to {}: {e}", cwd.display());
-        }
-    }
-    for &fd in &keep {
-        match set_cloexec(fd, true) {
-            Err(e) if e.raw_os_error() != Some(libc::EBADF) => {
-                tracing::warn!("could not set close-on-exec on fd {fd}: {e}");
-            }
-            _ => {}
         }
     }
     error

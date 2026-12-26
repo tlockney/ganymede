@@ -53,11 +53,12 @@ pub trait KernelProcess: Send + Sync {
         false
     }
     /// What a new image of the host needs to take this process over after
-    /// an [`exec`](crate::handoff::exec): none by default, and once the
-    /// process has exited. Only [`SubprocessProvisioner`]'s processes can
-    /// be handed off.
+    /// an [`exec`](crate::handoff::exec), with the fds it names, which the
+    /// caller keeps for that call: none by default, once the process has
+    /// exited, and when its pipes can't be duplicated. Only
+    /// [`SubprocessProvisioner`]'s processes can be handed off.
     #[cfg(all(feature = "subprocess", unix))]
-    fn hand_off(&self) -> Option<crate::handoff::ProcessHandoff> {
+    fn hand_off(&self) -> Option<(crate::handoff::ProcessHandoff, Vec<OwnedFd>)> {
         None
     }
 }
@@ -499,9 +500,9 @@ pub(crate) struct ChildProcess {
     /// Set as soon as the process is reaped; `exit` is sent only after
     /// its output is logged.
     reaped: Arc<AtomicBool>,
-    /// Duplicates of the pipes' read ends, so their fd numbers are known
-    /// at a handoff, and they stay open across it. `None` when a pipe
-    /// couldn't be duplicated: this process then can't be handed off.
+    /// Duplicates of the pipes' read ends, which a handoff duplicates
+    /// again: the readers own the originals. `None` when a pipe couldn't
+    /// be duplicated: this process then can't be handed off.
     #[cfg(unix)]
     pipes: Option<KeptPipes>,
     /// The job holding the kernel and everything it starts. `None` if the
@@ -579,17 +580,22 @@ impl KernelProcess for ChildProcess {
     }
 
     #[cfg(unix)]
-    fn hand_off(&self) -> Option<crate::handoff::ProcessHandoff> {
+    fn hand_off(&self) -> Option<(crate::handoff::ProcessHandoff, Vec<OwnedFd>)> {
         use std::os::fd::AsRawFd;
         if self.reaped.load(Ordering::SeqCst) {
             return None;
         }
         let pipes = self.pipes.as_ref()?;
-        Some(crate::handoff::ProcessHandoff {
+        let KeptPipes { stdout, stderr } = KeptPipes::keep(
+            pipes.stdout.as_ref().map(|fd| fd.as_fd()),
+            pipes.stderr.as_ref().map(|fd| fd.as_fd()),
+        )?;
+        let handoff = crate::handoff::ProcessHandoff {
             pid: self.pid,
-            stdout: pipes.stdout.as_ref().map(|fd| fd.as_raw_fd()),
-            stderr: pipes.stderr.as_ref().map(|fd| fd.as_raw_fd()),
-        })
+            stdout: stdout.as_ref().map(|fd| fd.as_raw_fd()),
+            stderr: stderr.as_ref().map(|fd| fd.as_raw_fd()),
+        };
+        Some((handoff, stdout.into_iter().chain(stderr).collect()))
     }
 
     fn kill_now(&self) {
@@ -1288,7 +1294,7 @@ pub mod job {
 
 #[cfg(all(feature = "subprocess", target_os = "linux"))]
 pub(crate) mod spawner {
-    use std::os::fd::RawFd;
+    use std::os::fd::OwnedFd;
     use std::sync::mpsc;
     use std::sync::OnceLock;
     use tokio::sync::oneshot;
@@ -1303,7 +1309,7 @@ pub(crate) mod spawner {
         /// failure.
         Exec(
             Box<std::process::Command>,
-            Vec<RawFd>,
+            Vec<OwnedFd>,
             oneshot::Sender<std::io::Error>,
         ),
         /// The borrowed thread is wanted back.
@@ -1334,8 +1340,8 @@ pub(crate) mod spawner {
                     let _guard = handle.enter();
                     let _ = reply.send(cmd.spawn());
                 }
-                Job::Exec(cmd, keep, reply) => {
-                    let _ = reply.send(exec_checked(*cmd, keep));
+                Job::Exec(cmd, pipes, reply) => {
+                    let _ = reply.send(exec_checked(*cmd, pipes));
                 }
                 Job::Return => return,
             }
@@ -1344,7 +1350,7 @@ pub(crate) mod spawner {
 
     /// `exec`, unless it would kill an adopted kernel: those are children
     /// of the main thread, which an exec from any other thread ends.
-    fn exec_checked(cmd: std::process::Command, keep: Vec<RawFd>) -> std::io::Error {
+    fn exec_checked(cmd: std::process::Command, pipes: Vec<OwnedFd>) -> std::io::Error {
         // SAFETY: `gettid` has no preconditions and takes no arguments.
         let thread = unsafe { libc::syscall(libc::SYS_gettid) };
         if crate::handoff::has_adopted() && thread != libc::c_long::from(std::process::id() as i32)
@@ -1354,7 +1360,7 @@ pub(crate) mod spawner {
                  handoff::host_kernels_on_this_thread, called from main",
             );
         }
-        crate::handoff::exec_here(cmd, keep)
+        crate::handoff::exec_here(cmd, pipes)
     }
 
     /// Make the calling thread the spawner while `f` runs on another.
@@ -1405,9 +1411,9 @@ pub(crate) mod spawner {
         rx.await.map_err(|_| gone())?
     }
 
-    pub(crate) async fn exec(cmd: std::process::Command, keep: Vec<RawFd>) -> std::io::Error {
+    pub(crate) async fn exec(cmd: std::process::Command, pipes: Vec<OwnedFd>) -> std::io::Error {
         let (tx, rx) = oneshot::channel();
-        if jobs().send(Job::Exec(Box::new(cmd), keep, tx)).is_err() {
+        if jobs().send(Job::Exec(Box::new(cmd), pipes, tx)).is_err() {
             return gone();
         }
         rx.await.unwrap_or_else(|_| gone())

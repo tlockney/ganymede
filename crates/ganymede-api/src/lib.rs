@@ -15,14 +15,14 @@ pub mod sessions;
 pub use bridge::ClientConnection;
 pub use executions::{ExecutionStatus, KernelExecution};
 pub use kernel_log::{KernelLogLine, KernelLogModel};
-#[cfg(all(feature = "subprocess", unix))]
-pub use kernels::KernelState;
 #[cfg(feature = "zmq")]
 pub use kernels::ZmqTransportFactory;
 pub use kernels::{
-    GatewayStatus, KernelManager, KernelManagerConfig, KernelRootResolver, RunningKernel,
-    StaticKernelspecs, TransportFactory,
+    GatewayStatus, KernelManager, KernelManagerConfig, KernelRootResolver, LaunchHold,
+    RunningKernel, StaticKernelspecs, TransportFactory,
 };
+#[cfg(all(feature = "subprocess", unix))]
+pub use kernels::{HandOff, KernelState};
 pub use models::*;
 #[cfg(all(feature = "subprocess", unix))]
 pub use sessions::SessionState;

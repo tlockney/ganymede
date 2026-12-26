@@ -1,6 +1,6 @@
-//! What `handoff::adopt` refuses, and that refusing neither signals the
-//! process nor closes anything. The `exec` itself is tested in
-//! ganymede-api's `tests/handoff.rs`.
+//! What `handoff::adopt` refuses, and what it does to the process, pipes
+//! and connection file of a handoff it can't take. The `exec` itself is
+//! tested in ganymede-api's `tests/handoff.rs`.
 #![cfg(all(unix, feature = "subprocess"))]
 
 use ganymede_kernel_host::handoff::{self, KernelHandoff, ProcessHandoff};
@@ -44,6 +44,43 @@ fn inherit(fd: RawFd) -> RawFd {
 fn open(fd: RawFd) -> bool {
     // SAFETY: F_GETFD only reads the fd's flags.
     unsafe { libc::fcntl(fd, libc::F_GETFD) >= 0 }
+}
+
+/// What `fd` names, to tell later whether anything still holds it.
+fn name(fd: RawFd) -> Option<PathBuf> {
+    std::fs::read_link(format!("/proc/self/fd/{fd}")).ok()
+}
+
+/// Whether this process holds no fd for the pipe `fd` was. A number alone
+/// may have been reused by a test running beside this one.
+fn closed(fd: RawFd, was: &Option<PathBuf>) -> bool {
+    let Some(was) = was else {
+        return !open(fd);
+    };
+    std::fs::read_dir("/proc/self/fd")
+        .unwrap()
+        .filter_map(|e| std::fs::read_link(e.ok()?.path()).ok())
+        .all(|held| held != *was)
+}
+
+/// Whether the child has been reaped, so `waitpid` no longer knows it.
+fn reaped(pid: u32) -> bool {
+    let mut status = 0;
+    // SAFETY: `status` is a valid place for the result.
+    unsafe { libc::waitpid(pid as i32, &mut status, libc::WNOHANG) == -1 }
+}
+
+/// Block until the child has exited, leaving it to be reaped.
+fn exited(pid: u32) {
+    // SAFETY: an all-zero `siginfo_t` is a valid place to write one.
+    unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let flags = libc::WEXITED | libc::WNOWAIT;
+        assert_eq!(
+            libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, flags),
+            0
+        );
+    }
 }
 
 struct Kernel {
@@ -100,12 +137,13 @@ impl Kernel {
 }
 
 #[tokio::test]
-async fn a_process_that_is_not_our_child_is_refused_and_left_alone() {
+async fn a_process_that_is_not_our_child_is_refused_and_never_signalled() {
     let kernel = Kernel::start("exec sleep 60");
     for pid in [0, 1, u32::MAX, i32::MAX as u32 + 1] {
         let why = kernel.refused(kernel.handoff(pid, None, None)).await;
         assert!(why.contains("not a kernel's process id"), "{why}");
     }
+    assert!(kernel.connection_file().exists());
     // A grandchild: running, and nothing here may wait for it.
     let out = Command::new("sh")
         .args(["-c", "sleep 60 >/dev/null 2>&1 & echo $!"])
@@ -116,10 +154,16 @@ async fn a_process_that_is_not_our_child_is_refused_and_left_alone() {
         .trim()
         .parse()
         .unwrap();
-    let why = kernel.refused(kernel.handoff(other, None, None)).await;
+    let pipe = name(kernel.stdout);
+    inherit(kernel.stdout);
+    let why = kernel
+        .refused(kernel.handoff(other, Some(kernel.stdout), None))
+        .await;
     assert!(why.contains("not a child"), "{why}");
     assert!(alive(other), "a refused process was signalled");
-    assert!(kernel.connection_file().exists());
+    // The handoff is spent all the same.
+    assert!(closed(kernel.stdout, &pipe));
+    assert!(!kernel.connection_file().exists());
     // SAFETY: `kill` takes no pointers; both processes are this test's.
     unsafe {
         libc::kill(other as i32, libc::SIGKILL);
@@ -128,53 +172,107 @@ async fn a_process_that_is_not_our_child_is_refused_and_left_alone() {
 }
 
 #[tokio::test]
-async fn an_fd_that_is_not_an_inherited_pipe_is_refused() {
+async fn a_close_on_exec_fd_is_refused_and_nothing_is_touched() {
     let kernel = Kernel::start("exec sleep 60");
-    let pid = kernel.pid;
-    let file = std::fs::File::open("/dev/null").unwrap();
-    let file = inherit(file.into_raw_fd());
-    let why = kernel.refused(kernel.handoff(pid, Some(file), None)).await;
-    assert!(why.contains("is not a pipe"), "{why}");
-
-    // Close-on-exec, as a pipe this process opened itself is.
+    // As a pipe this process opened itself is.
     let why = kernel
-        .refused(kernel.handoff(pid, Some(kernel.stdout), None))
+        .refused(kernel.handoff(kernel.pid, Some(kernel.stdout), None))
         .await;
     assert!(why.contains("was not inherited"), "{why}");
+    assert!(alive(kernel.pid), "a refusal signalled the kernel");
+    assert!(open(kernel.stdout) && kernel.connection_file().exists());
+    // SAFETY: `kill` takes no pointers.
+    unsafe { libc::kill(kernel.pid as i32, libc::SIGKILL) };
+}
 
+/// Nothing else would ever end a child that can't be taken over.
+#[tokio::test]
+async fn a_child_that_cannot_be_adopted_is_ended() {
+    let file = std::fs::File::open("/dev/null").unwrap();
+    let file = inherit(file.into_raw_fd());
+    for (case, stderr, expected) in [
+        ("not a pipe", Some(file), "is not a pipe"),
+        ("a standard stream", Some(2), "not a kernel's pipe"),
+        ("not open", Some(1_000_000), "is not open"),
+        ("one fd twice", None, "one fd for both"),
+        ("no connection file", None, "No such file"),
+    ] {
+        let kernel = Kernel::start("exec sleep 60");
+        inherit(kernel.stdout);
+        let pipe = name(kernel.stdout);
+        let stderr = match case {
+            "one fd twice" => Some(kernel.stdout),
+            _ => stderr,
+        };
+        if case == "no connection file" {
+            std::fs::remove_file(kernel.connection_file()).unwrap();
+        }
+        let why = kernel
+            .refused(kernel.handoff(kernel.pid, Some(kernel.stdout), stderr))
+            .await;
+        assert!(why.contains(expected), "{case}: {why}");
+        assert!(reaped(kernel.pid), "{case}: not ended and reaped");
+        assert!(closed(kernel.stdout, &pipe), "{case}: the pipe is open");
+        assert!(!kernel.connection_file().exists(), "{case}");
+    }
+    // Not a pipe, so not this handoff's to close.
+    assert!(open(file));
+}
+
+/// Exited, and not yet reaped: `adopt` reaps it and ends what it left.
+#[tokio::test]
+async fn an_exited_child_has_its_group_killed_and_pipes_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("pid");
+    let kernel = Kernel::start(&format!(
+        "sleep 60 >/dev/null 2>&1 & echo $! > {}",
+        pid_file.display()
+    ));
+    exited(kernel.pid);
+    let left: u32 = std::fs::read_to_string(pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(alive(left));
     inherit(kernel.stdout);
+    let pipe = name(kernel.stdout);
     let why = kernel
-        .refused(kernel.handoff(pid, Some(kernel.stdout), Some(kernel.stdout)))
+        .refused(kernel.handoff(kernel.pid, Some(kernel.stdout), None))
         .await;
-    assert!(why.contains("one fd for both"), "{why}");
+    assert!(why.contains("kernel died"), "{why}");
+    assert!(reaped(kernel.pid));
+    until_gone(left).await;
+    assert!(closed(kernel.stdout, &pipe));
+    assert!(!kernel.connection_file().exists());
+}
 
-    // One bad fd takes neither.
-    let why = kernel
-        .refused(kernel.handoff(pid, Some(kernel.stdout), Some(2)))
-        .await;
-    assert!(why.contains("not a kernel's pipe"), "{why}");
-    assert!(open(kernel.stdout) && open(file));
-    assert!(alive(pid), "a refusal signalled the kernel");
-
-    // The same fds, now right: adopted, once.
+#[tokio::test]
+async fn an_inherited_pipe_is_adopted_once() {
+    let kernel = Kernel::start("exec sleep 60");
+    let pid = kernel.pid;
+    inherit(kernel.stdout);
     let handoff = kernel.handoff(pid, Some(kernel.stdout), None);
     let adopted = handoff::adopt(handoff.clone(), LaunchOptions::default())
         .await
         .unwrap();
     let why = kernel.refused(handoff).await;
     assert!(why.contains("already adopted"), "{why}");
+    // Another kernel's handoff naming the taken fd.
     let second = Kernel::start("exec sleep 60");
     let why = kernel
         .refused(second.handoff(second.pid, Some(kernel.stdout), None))
         .await;
     assert!(why.contains("already adopted"), "{why}");
-    assert!(alive(second.pid));
+    assert!(alive(second.pid) && alive(pid));
+    assert!(second.connection_file().exists() && kernel.connection_file().exists());
 
-    // It hands off again, with a duplicate of its pipe.
-    let again = adopted.hand_off().unwrap();
+    // It hands off again, with a duplicate of its pipe for the caller.
+    let (again, pipes) = adopted.hand_off().unwrap();
     assert_eq!(again.process.pid, pid);
-    assert!(again.process.stdout.is_some_and(|fd| fd != kernel.stdout));
-    assert_eq!(again.fds().count(), 1);
+    let fds: Vec<RawFd> = pipes.iter().map(|fd| fd.as_raw_fd()).collect();
+    assert_eq!(again.process.stdout, fds.first().copied());
+    assert!(fds.len() == 1 && fds[0] != kernel.stdout);
 
     // Dropped, it is killed, and its connection file goes.
     drop(adopted);
@@ -202,19 +300,18 @@ async fn a_kernel_this_image_launched_is_not_adopted() {
         ..Default::default()
     };
     let launched = provisioner.launch(&spec, opts).await.unwrap();
-    let handoff = launched.hand_off().unwrap();
-    assert_eq!(handoff.fds().count(), 2);
-    assert!(handoff
-        .fds()
-        .all(|fd| fd > 2 && fd != std::io::stdin().as_raw_fd()));
+    let (handoff, pipes) = launched.hand_off().unwrap();
+    assert_eq!(pipes.len(), 2);
+    assert!(pipes.iter().all(|fd| fd.as_raw_fd() > 2));
     let pid = handoff.process.pid;
+    let file = handoff.connection_file.clone();
     assert!(
         handoff::adopt(handoff, LaunchOptions::default())
             .await
             .is_err(),
         "adopted a kernel the launch still owns"
     );
-    assert!(alive(pid));
+    assert!(alive(pid) && file.exists());
     launched.process.kill().await.unwrap();
     launched.process.wait().await;
     assert!(launched.hand_off().is_none(), "an exited kernel hands off");

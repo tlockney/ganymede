@@ -144,30 +144,79 @@ mod unix {
         /// Whatever the stage wants to check against.
         ids: Vec<String>,
         pids: Vec<u32>,
+        /// Each kernel's pipes, in the order of `ids`, and what was
+        /// inheritable before there were kernels (`died`).
+        #[serde(default)]
+        pipes: Vec<Vec<String>>,
+        #[serde(default)]
+        inherited: Vec<String>,
+    }
+
+    /// What each fd of this process above the standard streams names, and
+    /// whether an `exec` would keep it. Empty where there is no `/proc`.
+    fn open_fds() -> Vec<(i32, String, bool)> {
+        let Ok(dir) = std::fs::read_dir("/proc/self/fd") else {
+            return Vec::new();
+        };
+        // Collected first, so the directory's own fd is closed again.
+        let fds: Vec<i32> = dir
+            .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
+            .collect();
+        fds.into_iter()
+            .filter(|&fd| fd > 2)
+            .filter_map(|fd| {
+                // SAFETY: F_GETFD only reads the fd's flags.
+                let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+                let name = std::fs::read_link(format!("/proc/self/fd/{fd}")).ok()?;
+                Some((
+                    fd,
+                    name.to_string_lossy().into_owned(),
+                    flags >= 0 && flags & libc::FD_CLOEXEC == 0,
+                ))
+            })
+            .collect()
+    }
+
+    fn inheritable() -> Vec<String> {
+        let mut names: Vec<String> = open_fds()
+            .into_iter()
+            .filter_map(|(_, name, kept)| kept.then_some(name))
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// The pipes a kernel's handoff names.
+    fn pipes(kernel: &KernelState) -> Vec<String> {
+        let process = &kernel.process.process;
+        [process.stdout, process.stderr]
+            .into_iter()
+            .flatten()
+            .filter_map(|fd| std::fs::read_link(format!("/proc/self/fd/{fd}")).ok())
+            .map(|name| name.to_string_lossy().into_owned())
+            .collect()
     }
 
     fn load(dir: &Path) -> Saved {
         serde_json::from_slice(&std::fs::read(dir.join("state.json")).unwrap()).unwrap()
     }
 
-    fn fds(kernels: &[KernelState]) -> Vec<i32> {
-        kernels.iter().flat_map(|k| k.process.fds()).collect()
-    }
-
     /// Hand off everything and exec stage `next`. Never returns.
     async fn exec_to(dir: &Path, next: &str, host: &Host, ids: Vec<String>, pids: Vec<u32>) {
-        let (kernels, left) = host.m.hand_off();
-        assert!(left.is_empty(), "{left:?}");
+        let handed = host.m.hand_off();
+        assert!(handed.left.is_empty(), "{:?}", handed.left);
         let saved = Saved {
-            kernels,
+            kernels: handed.kernels,
             sessions: host.s.hand_off(),
             ids,
             pids,
+            pipes: Vec::new(),
+            inherited: Vec::new(),
         };
         std::fs::write(dir.join("state.json"), serde_json::to_vec(&saved).unwrap()).unwrap();
         let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
         cmd.env(STAGE, next);
-        let e = handoff::exec(cmd, fds(&saved.kernels)).await;
+        let e = handoff::exec(cmd, handed.pipes).await;
         panic!("exec: {e}");
     }
 
@@ -356,16 +405,19 @@ mod unix {
         kernel.record_execution_start("running", None, None, None);
 
         // A failed exec leaves everything as it was.
-        let (kernels, _) = host.m.hand_off();
-        let keep = fds(&kernels);
-        assert_eq!(keep.len(), 4);
-        let cmd = std::process::Command::new(dir.join("no-such-program"));
-        let e = handoff::exec(cmd, keep.clone()).await;
+        let handed = host.m.hand_off();
+        assert_eq!(handed.pipes.len(), 4);
+        let before = inheritable();
+        let open = open_fds().len();
+        let here = std::env::current_dir().unwrap();
+        let mut cmd = std::process::Command::new(dir.join("no-such-program"));
+        cmd.current_dir(dir.join("sub"));
+        let e = handoff::exec(cmd, handed.pipes).await;
         assert_eq!(e.kind(), std::io::ErrorKind::NotFound, "{e}");
-        for fd in keep {
-            // SAFETY: F_GETFD only reads the fd's flags.
-            let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
-            assert_eq!(flags & libc::FD_CLOEXEC, libc::FD_CLOEXEC, "fd {fd}");
+        assert_eq!(std::env::current_dir().unwrap(), here);
+        assert_eq!(inheritable(), before);
+        if cfg!(target_os = "linux") {
+            assert_eq!(open_fds().len(), open - 4, "the duplicates stayed open");
         }
         // SAFETY: an all-zero `sigaction` is a valid place to write one, and
         // a null new action only reads.
@@ -437,6 +489,7 @@ mod unix {
         assert_eq!(records, [("running".into(), Aborted), ("done".into(), Ok)]);
         kernel.record_execution_start("new", None, None, None);
         assert_eq!(host.m.executions(1)[0].execution_id, "new");
+        kernel.finish_execution("new", ganymede_api::ExecutionStatus::Ok);
 
         assert!(host.m.busy().is_empty());
         let cell = host.start_cell(id, "sleep").await;
@@ -593,9 +646,8 @@ mod unix {
         // This image does not fork from its main thread, so on Linux a
         // second exec would kill the adopted kernel: it is refused.
         if cfg!(target_os = "linux") {
-            let (kernels, _) = host.m.hand_off();
             let cmd = std::process::Command::new(std::env::current_exe().unwrap());
-            let e = handoff::exec(cmd, fds(&kernels)).await;
+            let e = handoff::exec(cmd, host.m.hand_off().pipes).await;
             assert!(e.to_string().contains("host_kernels_on_this_thread"), "{e}");
             assert!(handoff::host_kernels_on_this_thread(|| ()).is_err());
             assert_eq!(number(&host.out(id, "incr").await, "count"), 1);
@@ -609,40 +661,55 @@ mod unix {
     // ----- died: kernels that end between the two images -------------------
 
     async fn died_launch(dir: &Path) {
+        let inherited = inheritable();
         // No restarts: a new process would not be in the handoff.
         let host = manager(dir, LIMIT, 0);
-        let (reaped, zombie, kept) = (host.start().await, host.start().await, host.start().await);
-        for (i, id) in [&reaped, &zombie, &kept].into_iter().enumerate() {
-            host.session(&format!("{i}.ipynb"), id).await;
+        let mut ids = Vec::new();
+        for i in 0..4 {
+            let id = host.start().await;
+            host.session(&format!("{i}.ipynb"), &id).await;
+            ids.push(id);
         }
-        let pids: Vec<u32> = [&reaped, &zombie, &kept]
-            .iter()
-            .map(|id| host.pid(id))
-            .collect();
-        let (kernels, _) = host.m.hand_off();
+        let pids: Vec<u32> = ids.iter().map(|id| host.pid(id)).collect();
+        let handed = host.m.hand_off();
+        let of = |id: &String| pipes(handed.kernels.iter().find(|k| &k.id == id).unwrap());
         let saved = Saved {
-            kernels,
+            pipes: ids.iter().map(of).collect(),
+            kernels: handed.kernels,
             sessions: host.s.hand_off(),
-            ids: vec![reaped, zombie, kept],
+            ids: ids.clone(),
             pids: pids.clone(),
+            inherited,
         };
         std::fs::write(dir.join("state.json"), serde_json::to_vec(&saved).unwrap()).unwrap();
+        // The third can't be taken over: its connection file is gone.
+        std::fs::remove_file(host.connection_file(dir, &ids[2])).unwrap();
         // The first dies and is reaped before the exec.
         // SAFETY: `kill` takes no pointers.
         unsafe { libc::kill(pids[0] as i32, libc::SIGKILL) };
-        until("the reap", || host.m.list().len() == 2).await;
+        until("the reap", || host.m.list().len() == 3).await;
+        // Whatever it had open is free now: opening more reuses the numbers.
+        let _churn: Vec<std::fs::File> = (0..64)
+            .map(|_| std::fs::File::open("/dev/null").unwrap())
+            .collect();
         let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
         cmd.env(STAGE, "died:2");
-        // The reaped kernel's pipes are closed by now, which doesn't stop it.
-        let e = handoff::exec(cmd, fds(&saved.kernels)).await;
+        let e = handoff::exec(cmd, handed.pipes).await;
         panic!("exec: {e}");
     }
 
     async fn died_adopt(dir: &Path) {
         let saved = load(dir);
-        let [reaped, zombie, kept] = &saved.ids[..] else {
+        let [reaped, zombie, unreadable, kept] = &saved.ids[..] else {
             panic!()
         };
+        // The exec kept the kernels' pipes and nothing else.
+        if cfg!(target_os = "linux") {
+            let mut expected: Vec<String> = saved.inherited.clone();
+            expected.extend(saved.pipes.iter().flatten().cloned());
+            expected.sort();
+            assert_eq!(inheritable(), expected);
+        }
         let by_id = |id: &String| saved.pids[saved.ids.iter().position(|i| i == id).unwrap()];
         // The second dies now, so it is exited but not reaped.
         // SAFETY: `kill` takes no pointers.
@@ -663,11 +730,17 @@ mod unix {
         let kernels = saved.kernels.clone();
         assert_eq!(host.m.adopt(kernels).await, std::slice::from_ref(kept));
         assert_eq!(host.s.adopt(saved.sessions.clone()).len(), 1);
-        for id in [reaped, zombie] {
+        for id in [reaped, zombie, unreadable] {
             assert!(host.m.get(id).is_err());
             assert!(host.logged(id, "could not keep the kernel"));
+            assert!(!host.connection_file(dir, id).exists());
         }
-        assert!(!host.connection_file(dir, zombie).exists());
+        assert!(host.logged(unreadable, "No such file"));
+        assert!(!running(by_id(unreadable)), "left running");
+        let open: Vec<String> = open_fds().into_iter().map(|(_, name, _)| name).collect();
+        for pipe in saved.pipes[..3].iter().flatten() {
+            assert!(!open.contains(pipe), "{pipe} is still open");
+        }
         host.m.wait_started(kept).await.unwrap();
         assert_eq!(number(&host.out(kept, "incr").await, "count"), 1);
         host.m.shutdown_all().await;
@@ -679,9 +752,8 @@ mod unix {
         let host = manager(dir, LIMIT, 5);
         let id = host.start().await;
         let pid = host.pid(&id);
-        let (kernels, _) = host.m.hand_off();
         let cmd = std::process::Command::new(dir.join("no-such-program"));
-        handoff::exec(cmd, fds(&kernels)).await;
+        handoff::exec(cmd, host.m.hand_off().pipes).await;
         assert_eq!(number(&host.out(&id, "incr").await, "count"), 1);
         host.m.shutdown_all().await;
         until("the kernel to go", || !running(pid)).await;
