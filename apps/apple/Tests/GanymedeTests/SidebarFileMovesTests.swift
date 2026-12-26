@@ -11,6 +11,16 @@ final class SidebarFileMovesTests: XCTestCase {
     private let root = URL(fileURLWithPath: "/tmp/moves", isDirectory: true)
     /// `PageModel.webView` is weak.
     private var webViews: [WKWebView] = []
+    private lazy var store: UnheardFileMoves = makeStore()
+
+    /// On a suite of its own, removed after the test.
+    private func makeStore() -> UnheardFileMoves {
+        let suite = "SidebarFileMovesTests-\(UUID().uuidString)"
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.set(8123, forKey: ServerPorts.usualKey)
+        return UnheardFileMoves(defaults: defaults)
+    }
 
     private func entry(_ name: String, isDirectory: Bool = false) -> FolderEntry {
         FolderEntry(url: root.appendingPathComponent(name, isDirectory: isDirectory), isDirectory: isDirectory)
@@ -22,8 +32,82 @@ final class SidebarFileMovesTests: XCTestCase {
         WorkspaceTabController(target: .file(root.appendingPathComponent(name)), root: root)
     }
 
-    private func moves(_ controllers: WorkspaceTabController..., place: Place = .thisDevice) -> SidebarFileMoves {
-        SidebarFileMoves(place: place, controllers: controllers, at: at)
+    private func moves(
+        _ controllers: WorkspaceTabController..., place: Place = .thisDevice, root: URL? = nil
+    ) -> SidebarFileMoves {
+        SidebarFileMoves(place: place, root: root, controllers: controllers, store: store, at: at)
+    }
+
+    /// What the next page of `place` would be handed.
+    private func unheard(_ place: Place = .thisDevice, root: String? = nil) -> [UnheardFileMove] {
+        store.moves(for: place, root: root)
+    }
+
+    /// A kept move, without its id.
+    private func kept(_ from: String, _ to: String?) -> [String?] {
+        [path(from), to.map { path($0) }]
+    }
+
+    private func keptNow() -> [[String?]] {
+        unheard().map { [$0.from, $0.to] }
+    }
+
+    func testARenameAndAFolderRenameWithNoPageOpenAreKept() throws {
+        let controller = window("a/A.ipynb")
+        moves(controller).moved(from: path("a/A.ipynb"), to: path("a/B.ipynb"))
+        moves(controller).moved(from: path("a"), to: path("b"))
+        XCTAssertEqual(keptNow(), [kept("a/A.ipynb", "a/B.ipynb"), kept("a", "b")])
+    }
+
+    /// The trash closes the tab that shows the file, after it is kept.
+    func testATrashWithNoPageOpenIsKept() throws {
+        let controller = window("Other.ipynb")
+        controller.addPageTab(
+            target: .file(root.appendingPathComponent("a/A.ipynb")), place: .thisDevice, machineName: nil)
+        moves(controller).trashed(path("a"))
+        XCTAssertEqual(keptNow(), [kept("a", nil)])
+    }
+
+    /// The open page is told the id it confirms; a page that isn't ready
+    /// leaves the move for the next one.
+    func testAMoveAPageHearsIsKeptUntilItSaysSo() throws {
+        let controller = window("Other.ipynb")
+        let other = try hydrate(controller.activePage, showing: "Other.ipynb")
+        // Beside a tab whose web view isn't made.
+        controller.addPageTab(
+            target: .file(root.appendingPathComponent("a/A.ipynb")), place: .thisDevice, machineName: nil)
+        moves(controller).moved(from: path("a"), to: path("b"))
+        moves(controller).trashed(path("b"))
+        let ids = unheard().map(\.id)
+        XCTAssertEqual(ids.count, 2)
+        guard ids.count == 2 else { return }
+        XCTAssertEqual(other.pendingCommands, [moved("a", "b", id: ids[0]), moved("b", nil, id: ids[1])])
+        store.heard([ids[0]], onPort: 8123)
+        XCTAssertEqual(keptNow(), [kept("b", nil)])
+        store.heard([ids[1]], onPort: 8123)
+        XCTAssertEqual(unheard(), [])
+    }
+
+    func testAMoveToAPageWhoseWebViewIsNotReadyStaysUntilHeard() throws {
+        let controller = window("Other.ipynb")
+        let page = try XCTUnwrap(controller.activePage).page
+        let web = WKWebView()
+        webViews.append(web)
+        page.webView = web
+        XCTAssertFalse(page.ready)
+        moves(controller).moved(from: path("a"), to: path("b"))
+        let id = try XCTUnwrap(unheard().first?.id)
+        XCTAssertEqual(page.pendingCommands, [moved("a", "b", id: id)])
+        XCTAssertEqual(keptNow(), [kept("a", "b")])
+        store.heard([id], onPort: 8123)
+        XCTAssertEqual(unheard(), [])
+    }
+
+    func testThisMacsOwnServersMovesAreKeptWithItsRoot() {
+        moves(place: .thisMac("this-mac"), root: URL(fileURLWithPath: "/Users/me", isDirectory: true))
+            .moved(from: "a", to: "b")
+        XCTAssertEqual(unheard(.thisMac("this-mac"), root: "/Users/me").map(\.from), ["a"])
+        XCTAssertEqual(unheard(), [], "not the app's own server's")
     }
 
     /// The tab's page as one that has its web view and shows `name`.
@@ -45,8 +129,14 @@ final class SidebarFileMovesTests: XCTestCase {
         return page
     }
 
-    private func moved(_ from: String, _ to: String?) -> String {
-        PageCommand.script("file-moved", arg: PageState.fileMoved(from: path(from), to: to.map { path($0) }, at: at))
+    /// The command for a move; `id` defaults to that of the kept move from
+    /// `from`.
+    private func moved(_ from: String, _ to: String?, id: String? = nil) -> String {
+        let id = id ?? unheard().last { $0.from == path(from) && $0.to == to.map { path($0) } }?.id
+        XCTAssertNotNil(id, "kept")
+        return PageCommand.script(
+            "file-moved",
+            arg: PageState.fileMoved(from: path(from), to: to.map { path($0) }, at: at, id: id))
     }
 
     private func open(_ name: String) -> String { PageCommand.script("open", arg: path(name)) }

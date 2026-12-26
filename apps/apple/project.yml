@@ -709,6 +709,8 @@ targets:
       - path: Sources/Ganymede/PageScripts.swift
       - path: Sources/Ganymede/ServerPorts.swift
       - path: Sources/Ganymede/SidebarFileMoves.swift
+      # Sidebar moves kept until a page applied them (#1232).
+      - path: Sources/Ganymede/UnheardFileMoves.swift
       - path: Sources/Ganymede/LedgerPrompter.swift
       - path: Sources/Ganymede/DeviceSettings.swift
       - path: Sources/Ganymede/Terminal/TerminalTransport.swift
@@ -910,6 +912,8 @@ targets:
       - path: Sources/Ganymede/PageScripts.swift
       - path: Sources/Ganymede/ServerPorts.swift
       - path: Sources/Ganymede/SidebarFileMoves.swift
+      # Sidebar moves kept until a page applied them (#1232).
+      - path: Sources/Ganymede/UnheardFileMoves.swift
       - path: Sources/Ganymede/LedgerPrompter.swift
       - path: Sources/Ganymede/DeviceSettings.swift
       - path: Sources/Ganymede/Terminal/TerminalTransport.swift

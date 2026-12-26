@@ -317,7 +317,7 @@ describe('createMemoryLocalRecoveryStore (#808)', () => {
 describe.each([
   ['memory', () => createMemoryLocalRecoveryStore()],
   ['IndexedDB', () => createIndexedDbLocalRecoveryStore({ idb: createMockIdbFactory().idb })],
-])('moveUnder with keptSince, %s store (#1232)', (_, create) => {
+])('moveUnder and removeUnder with keptSince, %s store (#1232)', (_, create) => {
   async function withTwo() {
     const store = create();
     for (const [name, now] of [
@@ -347,6 +347,18 @@ describe.each([
     const store = await withTwo();
     await store.moveUnder('s', 'dir', 'to');
     expect(await paths(store)).toEqual(['to/after.ipynb', 'to/at.ipynb']);
+  });
+
+  it('removes what was updated at it or before, and leaves what was updated after', async () => {
+    const store = await withTwo();
+    await store.removeUnder('s', 'dir', 100);
+    expect(await paths(store)).toEqual(['dir/after.ipynb']);
+  });
+
+  it('removes everything without it', async () => {
+    const store = await withTwo();
+    await store.removeUnder('s', 'dir');
+    expect(await paths(store)).toEqual([]);
   });
 });
 

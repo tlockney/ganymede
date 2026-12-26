@@ -14,6 +14,7 @@ import {
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ServerConnection } from '@jupyterlab/services';
+import { isAppServer } from './lib/app-config';
 import type { Backend, BackendConfig } from './lib/backends';
 import { entry, fakeBackend, fakeServices } from './test/fakes';
 import { debugKernel } from './test/debug-kernel';
@@ -25,6 +26,7 @@ import {
   readPosition,
   savePosition,
 } from './lib/journal';
+import { resetAppliedMovesForTests } from './lib/applied-moves';
 import { MOUNTS_EVENT_SCHEMA } from './lib/mounts';
 import { addRecent, loadRecents, recentsKey } from './lib/recents';
 import { appKeyboardUp, resetAppKeyboardForTests } from './lib/on-screen-keyboard';
@@ -8696,6 +8698,419 @@ describe('a machine that doesn’t answer yet (#1224)', () => {
     expect(screen.queryByTestId('pane')).toBeNull();
     expect(screen.queryByText('Couldn’t reach m4mini.')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+  });
+
+  describe('sidebar moves no page heard (#1232)', () => {
+    const app: BackendConfig = { kind: 'ganymede', url: '', token: 't' };
+    const appUrl = '/?token=t';
+    const relay: unknown[] = [];
+    let states: { heardMoves?: string[] }[];
+    /** What to note as each state is posted. */
+    let onState: (s: { heardMoves?: string[] }) => void;
+
+    beforeEach(() => {
+      resetAppliedMovesForTests();
+      relay.length = 0;
+      states = [];
+      onState = () => {};
+      vi.stubGlobal('webkit', {
+        messageHandlers: {
+          state: {
+            postMessage: (s: { heardMoves?: string[] }) => {
+              states.push(s);
+              onState(s);
+            },
+          },
+          kernelRelay: { postMessage: (m: unknown) => relay.push(m) },
+        },
+      });
+      // A server with these files, so none is dropped from Recents as gone.
+      mocks.connect.mockReset().mockImplementation(async c => {
+        const files = ['a', 'b', 'c', 'd'].map(n => ({
+          name: `${n}.ipynb`,
+          type: 'notebook' as const,
+        }));
+        return fakeBackend(fakeServices({ '': files }).services, c);
+      });
+    });
+    afterEach(() => {
+      delete window.ganymedeUnheardMoves;
+      delete window.ganymedeMoved;
+      delete window.ganymedeLocalRoot;
+    });
+
+    /** Recents and a conversation for each path on `config`'s server. */
+    function keep(config: BackendConfig, ...paths: string[]) {
+      const key = recentsKey(config);
+      paths.forEach(p => addRecent(key, p));
+      return { key, agents: paths.map(p => openAgentStorageKey(config, p, undefined)) };
+    }
+    const agentAt = (config: BackendConfig, path: string) =>
+      mappedAgentStorageKey(config, path, undefined);
+    /**
+     * Sends the moves as `m1`, `m2`, …, each a ms after the one before: after
+     * what is kept, and before the load.
+     */
+    async function send(...moves: [from: string, to: string | null][]) {
+      const now = Date.now();
+      window.ganymedeUnheardMoves = moves.map(([from, to], i) => ({
+        id: `m${i + 1}`,
+        from,
+        to,
+        at: now + 1 + i,
+      }));
+      await vi.advanceTimersByTimeAsync(10);
+    }
+    const heard = () => states.at(-1)?.heardMoves;
+    async function fileMoved(move: object) {
+      let answer: boolean | undefined;
+      await act(async () => {
+        answer = await window.ganymede!.command('file-moved', JSON.stringify(move));
+      });
+      await wait(0);
+      return answer;
+    }
+
+    it('applies a rename, a folder’s and a trash before anything opens', async () => {
+      const { key, agents } = keep(app, 'work/Old.ipynb', 'dir/sub/a.ipynb', 'work/gone.ipynb');
+      let atOpen: unknown;
+      mocks.onPaneRender = () =>
+        (atOpen ??= {
+          recents: loadRecents(key),
+          renamed: agentAt(app, 'work/New.ipynb'),
+          inFolder: agentAt(app, 'moved/sub/a.ipynb'),
+          trashed: agentAt(app, 'work/gone.ipynb'),
+        });
+      await send(['work/Old.ipynb', 'work/New.ipynb'], ['dir', 'moved'], ['work/gone.ipynb', null]);
+      await open(`${appUrl}&open=work%2FNew.ipynb`);
+      expect(atOpen).toEqual({
+        recents: ['moved/sub/a.ipynb', 'work/New.ipynb'],
+        renamed: agents[0],
+        inFolder: agents[1],
+        trashed: undefined,
+      });
+      // A new notebook at the trashed path starts its own conversation.
+      expect(openAgentStorageKey(app, 'work/gone.ipynb', undefined)).not.toBe(agents[2]);
+      expect(heard()).toEqual(['m1', 'm2', 'm3']);
+      // The app told its ledger when it moved the files.
+      expect(relay).not.toContainEqual(expect.objectContaining({ op: 'moved' }));
+      expect(relay).not.toContainEqual(expect.objectContaining({ op: 'deleted' }));
+    });
+
+    it('applies two moves of one file in order', async () => {
+      const { key, agents } = keep(app, 'a.ipynb');
+      await send(['a.ipynb', 'b.ipynb'], ['b.ipynb', 'c.ipynb']);
+      await open(`${appUrl}&open=c.ipynb`);
+      expect(loadRecents(key)).toEqual(['c.ipynb']);
+      expect(agentAt(app, 'c.ipynb')).toBe(agents[0]);
+      expect(agentAt(app, 'b.ipynb')).toBeUndefined();
+    });
+
+    it('puts the launch’s own move among them by its time', async () => {
+      const { agents } = keep(app, 'a.ipynb');
+      const now = Date.now();
+      window.ganymedeUnheardMoves = [
+        { id: 'm1', from: 'a.ipynb', to: 'b.ipynb', at: now + 1 },
+        { id: 'm2', from: 'c.ipynb', to: 'd.ipynb', at: now + 3 },
+      ];
+      window.ganymedeMoved = { from: 'b.ipynb', to: 'c.ipynb', at: now + 2 };
+      await vi.advanceTimersByTimeAsync(10);
+      await open(`${appUrl}&open=c.ipynb`);
+      expect(agentAt(app, 'd.ipynb')).toBe(agents[0]);
+    });
+
+    it('applies them all before a launch move that has no time', async () => {
+      const { agents } = keep(app, 'a.ipynb');
+      await send(['a.ipynb', 'b.ipynb']);
+      window.ganymedeMoved = { from: 'b.ipynb', to: 'c.ipynb' };
+      await open(`${appUrl}&open=c.ipynb`);
+      expect(agentAt(app, 'c.ipynb')).toBe(agents[0]);
+    });
+
+    it('applies them with no notebook to open', async () => {
+      const { key, agents } = keep(app, 'a.ipynb');
+      await send(['a.ipynb', 'b.ipynb']);
+      await open(appUrl);
+      expect(screen.queryByTestId('pane')).toBeNull();
+      expect(loadRecents(key)).toEqual(['b.ipynb']);
+      expect(agentAt(app, 'b.ipynb')).toBe(agents[0]);
+      expect(heard()).toEqual(['m1']);
+    });
+
+    const thisMac: BackendConfig = { ...app, token: '', machine: 'this-mac' };
+    const thisMacUrl = '/?machine=this-mac&machine_name=Mac&open=work%2FNew.ipynb';
+
+    it('applies them on this Mac’s own server, and says so only once it has', async () => {
+      window.ganymedeLocalRoot = '/Users/me';
+      const key = recentsKey(thisMac);
+      addRecent(key, 'work/Old.ipynb');
+      const agent = openAgentStorageKey(thisMac, 'work/Old.ipynb', '/Users/me');
+      const whenSaid: string[][] = [];
+      onState = s => s.heardMoves && whenSaid.push(loadRecents(key));
+      await send(['work/Old.ipynb', 'work/New.ipynb']);
+      answers(502);
+      await open(thisMacUrl);
+      expect(states.every(s => !('heardMoves' in s))).toBe(true);
+      await wait(1_000);
+      expect(heard()).toEqual(['m1']);
+      expect(whenSaid[0]).toEqual(['work/New.ipynb']);
+      // Under the name the app's own server gives it.
+      expect(mappedAgentStorageKey(app, 'Users/me/work/New.ipynb', undefined)).toBe(agent);
+    });
+
+    it.each([
+      ['a machine', '/?machine=mini-1&machine_name=m4mini', 'mini-1'],
+      // Not verified: the app gives its page no root folder.
+      ['a server it has no root of', '/?machine=this-mac&machine_name=Mac', 'this-mac'],
+    ])('leaves them on %s', async (_, url, machine) => {
+      const config: BackendConfig = { ...app, token: '', machine };
+      const { key, agents } = keep(config, 'a.ipynb');
+      await send(['a.ipynb', 'b.ipynb']);
+      await open(url);
+      expect(loadRecents(key)).toEqual(['a.ipynb']);
+      expect(agentAt(config, 'a.ipynb')).toBe(agents[0]);
+      expect(states.every(s => !('heardMoves' in s))).toBe(true);
+    });
+
+    it('leaves them when another server is picked first', async () => {
+      // This Mac's own server's paths, which mean other files on the app's.
+      window.ganymedeLocalRoot = '/Users/me';
+      const { key, agents } = keep(app, 'a.ipynb');
+      await send(['a.ipynb', 'b.ipynb']);
+      mocks.connect.mockRejectedValueOnce(new Error('The server answered 500.'));
+      await open('/?machine=this-mac&machine_name=Mac');
+      fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+      await wait(0);
+      expect(mocks.connect).toHaveBeenCalledTimes(2);
+      expect(isAppServer(mocks.connect.mock.lastCall![0])).toBe(true);
+      expect(loadRecents(key)).toEqual(['a.ipynb']);
+      expect(agentAt(app, 'a.ipynb')).toBe(agents[0]);
+      expect(states.every(s => !('heardMoves' in s))).toBe(true);
+    });
+
+    it('leaves a draft and position saved after a trash, and removes older ones', async () => {
+      const scope = recentsKey(app);
+      const store = createMemoryLocalRecoveryStore();
+      setLocalRecoveryStoreForTests(store);
+      const place = { cell: 'c1', offset: 4, cells: 3 };
+      const keepAt = async (path: string) => {
+        await store.save({
+          scope,
+          path,
+          content: { nbformat: 4, nbformat_minor: 5, metadata: {}, cells: [] },
+          reason: 'unsaved_edits',
+        });
+        savePosition(scope, path, place);
+      };
+      try {
+        await keepAt('old.ipynb');
+        await vi.advanceTimersByTimeAsync(10);
+        window.ganymedeUnheardMoves = [
+          { id: 'm1', from: 'old.ipynb', to: null, at: Date.now() },
+          { id: 'm2', from: 'new.ipynb', to: null, at: Date.now() },
+        ];
+        // A new notebook at a trashed path, used before the page loads.
+        await vi.advanceTimersByTimeAsync(10);
+        await keepAt('new.ipynb');
+        await open(appUrl);
+        expect(await store.get(scope, 'old.ipynb')).toBeUndefined();
+        expect(readPosition(scope, 'old.ipynb')).toBeUndefined();
+        expect(await store.get(scope, 'new.ipynb')).toBeDefined();
+        expect(readPosition(scope, 'new.ipynb')).toEqual(place);
+      } finally {
+        resetLocalRecoveryStoreForTests();
+        forgetPositions();
+      }
+    });
+
+    /** A draft, position, conversation, Recents entry and notice opt-in for `path`. */
+    async function keepAll(path: string) {
+      const scope = recentsKey(app);
+      await getLocalRecoveryStore().save({
+        scope,
+        path,
+        content: { nbformat: 4, nbformat_minor: 5, metadata: { kept: path }, cells: [] },
+        reason: 'unsaved_edits',
+      });
+      savePosition(scope, path, { cell: path, offset: 4, cells: 3 });
+      addRecent(scope, path);
+      setNotifyFinishedEnabled(scope, path, true);
+      return openAgentStorageKey(app, path, undefined);
+    }
+    async function keptAt(path: string) {
+      const scope = recentsKey(app);
+      return {
+        draft: (await getLocalRecoveryStore().get(scope, path))?.content.metadata.kept,
+        position: readPosition(scope, path)?.cell,
+        agent: agentAt(app, path),
+        recent: loadRecents(scope).includes(path),
+        notify: notifyFinishedEnabled(scope, path),
+      };
+    }
+    /** What `keepAll(was)` made, with its conversation's key. */
+    const all = (was: string, agent: string) => ({
+      draft: was,
+      position: was,
+      agent,
+      recent: true,
+      notify: true,
+    });
+
+    describe('what is kept by path', () => {
+      beforeEach(() => setLocalRecoveryStoreForTests(createMemoryLocalRecoveryStore()));
+      afterEach(() => {
+        resetLocalRecoveryStoreForTests();
+        resetNotifySettingsForTests();
+        forgetPositions();
+      });
+
+      it('is moved by the first page alone: a later one leaves what came since', async () => {
+        const first = await keepAll('a.ipynb');
+        await send(['a.ipynb', 'b.ipynb']);
+        (await open(appUrl)).unmount();
+        const since = await keepAll('a.ipynb');
+        states = [];
+        await open(appUrl);
+        expect(await keptAt('a.ipynb')).toEqual(all('a.ipynb', since));
+        expect(await keptAt('b.ipynb')).toEqual(all('a.ipynb', first));
+        // It confirms them all the same: the first may have gone before it did.
+        expect(heard()).toEqual(['m1']);
+      });
+
+      it('survives a second load of a trash and a move onto the trashed path', async () => {
+        const agent = await keepAll('a.ipynb');
+        await vi.advanceTimersByTimeAsync(10);
+        // `d` is one of the server's files, so Recents keep it.
+        await send(['d.ipynb', null], ['a.ipynb', 'd.ipynb']);
+        (await open(appUrl)).unmount();
+        expect(await keptAt('d.ipynb')).toEqual(all('a.ipynb', agent));
+        await open(appUrl);
+        expect(await keptAt('d.ipynb')).toEqual(all('a.ipynb', agent));
+      });
+
+      it('is not moved by a second connection, even what is older than the move', async () => {
+        window.ganymedeUnheardMoves = [
+          { id: 'm1', from: 'a.ipynb', to: 'b.ipynb', at: Date.now() + 60_000 },
+        ];
+        (await open(appUrl)).unmount();
+        const agent = await keepAll('a.ipynb');
+        await open(appUrl);
+        expect(await keptAt('a.ipynb')).toEqual(all('a.ipynb', agent));
+        expect(await keptAt('b.ipynb')).toMatchObject({ draft: undefined, recent: false });
+      });
+
+      it('follows a `file-moved` another page applied: this one saved a draft since', async () => {
+        await open(`${appUrl}&open=a.ipynb`);
+        const at = Date.now();
+        await vi.advanceTimersByTimeAsync(10);
+        // Another page's mark: only the storage they share has it.
+        localStorage.setItem('ganymede-ui:applied-moves', '["m1"]');
+        await getLocalRecoveryStore().save({
+          scope: recentsKey(app),
+          path: 'a.ipynb',
+          content: { nbformat: 4, nbformat_minor: 5, metadata: { kept: 'late' }, cells: [] },
+          reason: 'unsaved_edits',
+        });
+        expect(await fileMoved({ from: 'a.ipynb', to: 'b.ipynb', at, id: 'm1' })).toBe(true);
+        expect(screen.getByTestId('pane')).toHaveTextContent('b.ipynb');
+        expect(await keptAt('b.ipynb')).toMatchObject({ draft: 'late' });
+        expect(heard()).toEqual(['m1']);
+      });
+    });
+
+    it('applies a move once when its command, still queued, follows the list (#1232)', async () => {
+      const { key, agents } = keep(app, 'a.ipynb');
+      await send(['d.ipynb', null], ['a.ipynb', 'd.ipynb']);
+      const moves = window.ganymedeUnheardMoves as object[];
+      await open(appUrl);
+      for (const move of moves) expect(await fileMoved(move)).toBe(true);
+      expect(agentAt(app, 'd.ipynb')).toBe(agents[0]);
+      expect(loadRecents(key)).toContain('d.ipynb');
+      expect(heard()).toEqual(['m1', 'm2']);
+    });
+
+    it('moves the console a new tab shows when its folder’s rename is still queued', async () => {
+      await send(['work', 'play']);
+      const moves = window.ganymedeUnheardMoves as object[];
+      await open(`${appUrl}&console=duckdb&dir=work`);
+      const folders = () => loadConsoles(recentsKey(app)).map(c => c.folder);
+      expect(folders()).toEqual(['work']);
+      await fileMoved(moves[0]!);
+      expect(folders()).toEqual(['play']);
+    });
+
+    it('moves the open path when the rename of its notebook is still queued', async () => {
+      await send(['a.ipynb', 'b.ipynb']);
+      const moves = window.ganymedeUnheardMoves as object[];
+      await open(`${appUrl}&open=a.ipynb`);
+      await fileMoved(moves[0]!);
+      expect(screen.getByTestId('pane')).toHaveTextContent('b.ipynb');
+    });
+
+    it('leaves a conversation opened again after a trash', async () => {
+      const { agents } = keep(app, 'a.ipynb');
+      await send(['a.ipynb', null]);
+      openAgentStorageKey(app, 'a.ipynb', undefined);
+      await open(appUrl);
+      expect(agentAt(app, 'a.ipynb')).toBe(agents[0]);
+    });
+
+    it('deletes a trashed notebook’s conversation opened before the page heard', async () => {
+      keep(app, 'a.ipynb');
+      await vi.advanceTimersByTimeAsync(10);
+      await open(appUrl);
+      const at = Date.now();
+      await vi.advanceTimersByTimeAsync(10);
+      openAgentStorageKey(app, 'a.ipynb', undefined);
+      expect(await fileMoved({ from: 'a.ipynb', to: null, at, id: 'live' })).toBe(true);
+      expect(agentAt(app, 'a.ipynb')).toBeUndefined();
+    });
+
+    it('leaves the sidebar’s moves to its own server’s pages', async () => {
+      const { agents } = keep(app, 'a.ipynb');
+      await send(['a.ipynb', 'b.ipynb']);
+      // A window of this Mac's server, showing the app's own.
+      vi.stubGlobal('ganymedeLocalRoot', '/Users/me');
+      await open(appUrl);
+      const at = Date.now();
+      expect(await fileMoved({ from: 'a.ipynb', to: 'c.ipynb', at, id: 'live' })).toBe(false);
+      expect(agentAt(app, 'a.ipynb')).toBe(agents[0]);
+      expect(states.every(s => !('heardMoves' in s))).toBe(true);
+    });
+
+    it('takes a `file-moved` with an id before the connection, and applies it in order', async () => {
+      const { agents } = keep(app, 'a.ipynb');
+      await send(['a.ipynb', 'b.ipynb']);
+      let connected = () => {};
+      mocks.connect.mockReset().mockImplementation(
+        c =>
+          new Promise(resolve => {
+            connected = () => resolve(fakeBackend(fakeServices({ '': [] }).services, c));
+          }),
+      );
+      await open(appUrl);
+      const move = { from: 'b.ipynb', to: 'c.ipynb', at: Date.now() };
+      // One without an id is not kept.
+      expect(await fileMoved(move)).toBe(false);
+      expect(await fileMoved({ ...move, id: 'live' })).toBe(false);
+      expect(states.every(s => !('heardMoves' in s))).toBe(true);
+      await act(async () => connected());
+      await wait(0);
+      expect(agentAt(app, 'c.ipynb')).toBe(agents[0]);
+      expect(heard()).toEqual(['m1', 'live']);
+    });
+
+    it('confirms a `file-moved` with an id once connected, and none without', async () => {
+      const { agents } = keep(app, 'a.ipynb');
+      await vi.advanceTimersByTimeAsync(10);
+      await open(appUrl);
+      const at = Date.now();
+      expect(await fileMoved({ from: 'a.ipynb', to: 'b.ipynb', at })).toBe(true);
+      expect(states.every(s => !('heardMoves' in s))).toBe(true);
+      expect(await fileMoved({ from: 'b.ipynb', to: 'c.ipynb', at, id: 'live' })).toBe(true);
+      expect(agentAt(app, 'c.ipynb')).toBe(agents[0]);
+      expect(heard()).toEqual(['live']);
+    });
   });
 
   describe('a notebook that moved while the app was closed', () => {

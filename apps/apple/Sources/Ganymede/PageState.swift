@@ -405,11 +405,13 @@ struct PageState: Decodable, Equatable {
     /// The `file-moved` command's argument: a file or folder the app
     /// renamed (`to`) or deleted (`to` nil) itself, for the page's Recents.
     /// `at` is when: a page still loading hears of it late, and must leave
-    /// alone what has come to `from` since (#1226).
-    static func fileMoved(from: String, to: String?, at: Date = Date()) -> String {
-        let move: [String: Any] = [
+    /// alone what has come to `from` since (#1226). `id`: the move's in
+    /// `UnheardFileMoves`, which the page confirms (#1232); left out when nil.
+    static func fileMoved(from: String, to: String?, at: Date = Date(), id: String? = nil) -> String {
+        var move: [String: Any] = [
             "from": from, "to": to ?? NSNull(), "at": Int64(at.timeIntervalSince1970 * 1000),
         ]
+        if let id { move["id"] = id }
         guard let data = try? JSONSerialization.data(withJSONObject: move, options: [.sortedKeys]) else {
             return "{}"
         }
@@ -428,6 +430,9 @@ struct PageState: Decodable, Equatable {
 
     /// The open notebook's server path; nil when none is open.
     var path: String?
+    /// The ids of the sidebar moves the page has applied (#1232); absent
+    /// with none.
+    var heardMoves: [String]?
     /// The open notebook's `metadata.title`, when it has one (#867): what
     /// the window calls it, where the file's name isn't the title. Nil
     /// otherwise, and from a page older than that.

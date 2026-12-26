@@ -19,6 +19,12 @@ declare global {
      * from the URL, which a link in a notebook's output can choose.
      */
     ganymedeMoved?: unknown;
+    /**
+     * Set by the Mac app before the page loads: the moves made in its sidebar
+     * that no page has confirmed (#1232). Never read from the URL, for the
+     * same reason.
+     */
+    ganymedeUnheardMoves?: unknown;
   }
 }
 
@@ -131,4 +137,30 @@ export function launchMove(
   const path = clean(from);
   if (clean(to) !== open || !path || path === open) return undefined;
   return Number.isFinite(at) ? { from: path, at: at as number } : { from: path };
+}
+
+/**
+ * A rename, move (`to` its new path) or trash (`to` null) made at `at`, in ms.
+ * `id` is the app's, to apply it once and confirm it.
+ */
+export type UnheardMove = { id: string; from: string; to: string | null; at: number };
+
+/**
+ * The sidebar moves no page has confirmed (`window.ganymedeUnheardMoves`,
+ * `[{id, from, to, at}]`), oldest first (#1232). One that names no such move
+ * is left out. Pure.
+ */
+export function unheardMoves(value: unknown): UnheardMove[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((move: unknown) => {
+    const { id, from, to, at } = (move ?? {}) as Record<string, unknown>;
+    if (typeof id !== 'string' || !id || typeof from !== 'string' || !Number.isFinite(at)) {
+      return [];
+    }
+    if (to !== null && typeof to !== 'string') return [];
+    const path = clean(from);
+    const next = to === null ? null : clean(to);
+    if (!path || next === '' || next === path) return [];
+    return [{ id, from: path, to: next, at: at as number }];
+  });
 }

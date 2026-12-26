@@ -364,6 +364,26 @@ describe('agent storage keys (#1226)', () => {
       moveAgentStorageKeys(app, 'a.ipynb', 'b.ipynb', undefined, 200);
       expect(stored()).toEqual({ 'ganymede::b.ipynb': key });
     });
+
+    it('doesn’t replace a conversation started at the new path since', () => {
+      clock(100);
+      const old = openAgentStorageKey(app, 'a.ipynb', undefined);
+      clock(300);
+      const fresh = openAgentStorageKey(app, 'b.ipynb', undefined);
+      moveAgentStorageKeys(app, 'a.ipynb', 'b.ipynb', undefined, 200);
+      expect(stored()).toEqual({ 'ganymede::a.ipynb': old, 'ganymede::b.ipynb': fresh });
+    });
+
+    it('deletes one opened again since a trash only if told of it at once', () => {
+      clock(100);
+      const key = openAgentStorageKey(app, 'a.ipynb', undefined);
+      clock(300);
+      openAgentStorageKey(app, 'a.ipynb', undefined);
+      moveAgentStorageKeys(app, 'a.ipynb', null, undefined, 200, true);
+      expect(stored()).toEqual({ 'ganymede::a.ipynb': key });
+      moveAgentStorageKeys(app, 'a.ipynb', null, undefined, 200);
+      expect(stored()).toEqual({});
+    });
   });
 
   it('writes what a move freed the room for', () => {

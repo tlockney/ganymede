@@ -331,6 +331,11 @@ export function mappedAgentStorageKey(
  * on a page that has two (#1226). Every page told of one move calls this, and
  * one still loading does so late: `movedAt`, when the file moved, keeps it off
  * a notebook that has come to `from` since.
+ * A page of this Mac's other server may have used the conversations since
+ * (#1232). One begun at `to` stays, and so does the one at `from`: neither can
+ * be told to be the one to delete. With `late`, for a move this page learns of
+ * as it loads, one opened after a trash isn't deleted; otherwise that opening
+ * was of the trashed notebook, by a page that hadn't heard yet.
  */
 export function moveAgentStorageKeys(
   config: BackendConfig,
@@ -338,6 +343,7 @@ export function moveAgentStorageKeys(
   to: string | null,
   localRoot: string | undefined,
   movedAt: number = Date.now(),
+  late = false,
 ): void {
   if (!from || from === to) return;
   syncStorage();
@@ -357,12 +363,13 @@ export function moveAgentStorageKeys(
       const path = id.slice(move.prefix.length);
       const entry = within(path, move.from) ? readEntry(id) : undefined;
       if (!entry || entry.since > movedAt) continue;
-      // The new item first: another page never sees the key under neither.
-      if (move.to !== null) {
-        writeEntry(move.prefix + move.to + path.slice(move.from.length), {
-          ...entry,
-          since: movedAt,
-        });
+      if (move.to === null) {
+        if (late && entry.at > movedAt) continue;
+      } else {
+        const target = move.prefix + move.to + path.slice(move.from.length);
+        if ((readEntry(target)?.since ?? 0) > movedAt) continue;
+        // The new item first: another page never sees the key under neither.
+        writeEntry(target, { ...entry, since: movedAt });
       }
       writeEntry(id, null);
     }

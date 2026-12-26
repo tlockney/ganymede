@@ -127,7 +127,7 @@ struct FolderSidebar: View {
     }
 
     private var fileMoves: SidebarFileMoves {
-        SidebarFileMoves(place: place, controllers: tabControllers())
+        SidebarFileMoves(place: place, root: thisMacRoot, controllers: tabControllers(), store: .shared)
     }
 
     private var canChange: Bool { FileChanges.allowed(place: place, reachable: reachable, busy: busy) }

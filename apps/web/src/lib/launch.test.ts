@@ -7,6 +7,7 @@ import {
   withDir,
   withOpen,
   launchMove,
+  unheardMoves,
 } from './launch';
 
 describe('readLaunch', () => {
@@ -155,5 +156,49 @@ describe('launchMove (#1224)', () => {
     ['it is no move', { from: 1, to: 'b.ipynb' }, 'b.ipynb'],
   ])('is nothing when %s', (_, global, open) => {
     expect(launchMove(global, open)).toBeUndefined();
+  });
+});
+
+describe('unheardMoves (#1232)', () => {
+  it('reads renames and trashes in the order given, with clean paths', () => {
+    expect(
+      unheardMoves([
+        { id: '1', from: '/a.ipynb', to: 'b.ipynb/', at: 2 },
+        { id: '2', from: 'dir//sub', to: null, at: 1 },
+      ]),
+    ).toEqual([
+      { id: '1', from: 'a.ipynb', to: 'b.ipynb', at: 2 },
+      { id: '2', from: 'dir/sub', to: null, at: 1 },
+    ]);
+  });
+
+  it.each([
+    ['a from with a dot segment', { id: 'i', from: 'a/../b', to: 'c', at: 1 }],
+    ['a to with a dot segment', { id: 'i', from: 'a', to: 'b/%2e%2e/c', at: 1 }],
+    ['an empty from', { id: 'i', from: '/', to: 'c', at: 1 }],
+    // Not a trash: its `to` is no path.
+    ['an empty to', { id: 'i', from: 'a', to: '', at: 1 }],
+    ['no to', { id: 'i', from: 'a', at: 1 }],
+    ['a to that isn’t a string', { id: 'i', from: 'a', to: 3, at: 1 }],
+    ['one path', { id: 'i', from: 'a', to: '/a', at: 1 }],
+    ['no at', { id: 'i', from: 'a', to: 'b' }],
+    ['an at that isn’t finite', { id: 'i', from: 'a', to: 'b', at: Infinity }],
+    ['an at that isn’t a number', { id: 'i', from: 'a', to: 'b', at: '1' }],
+    ['no id', { from: 'a', to: 'b', at: 1 }],
+    ['an empty id', { id: '', from: 'a', to: 'b', at: 1 }],
+    ['an id that isn’t a string', { id: 1, from: 'a', to: 'b', at: 1 }],
+    ['no entry at all', null],
+  ])('leaves out %s', (_, move) => {
+    const kept = { id: 'k', from: 'x', to: 'y', at: 1 };
+    expect(unheardMoves([move, kept])).toEqual([kept]);
+  });
+
+  it.each([
+    ['nothing', undefined],
+    ['null', null],
+    ['a string', 'b1'],
+    ['an object', { moves: [] }],
+  ])('is empty for %s', (_, value) => {
+    expect(unheardMoves(value)).toEqual([]);
   });
 });

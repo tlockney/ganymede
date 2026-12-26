@@ -99,6 +99,7 @@ import {
   withDir,
   withOpen,
   launchMove,
+  unheardMoves,
 } from './lib/launch';
 import {
   agentApprovalArg,
@@ -141,6 +142,7 @@ import { fileActions, within } from './lib/file-actions';
 import { nextCheckDelay } from './lib/places';
 import { moveChosenViews, movePositions } from './lib/journal';
 import { moveNotifyFinished } from './lib/journal-notify-settings';
+import { isMoveApplied, isMoveAppliedHere, markMoveApplied } from './lib/applied-moves';
 import { setAppKeyboardUp } from './lib/on-screen-keyboard';
 import { setWindowActive } from './lib/window-activity';
 import { getLocalRecoveryStore } from './lib/local-recovery';
@@ -284,6 +286,15 @@ const KEEPS_REFERENCE = new Set([
 /** Keys the page notices for failed last saves (#1289), one per save. */
 let nextSwitchSaveError = 0;
 
+/**
+ * Whether `config` is the server whose files the app's sidebar beside this
+ * page lists: one of this Mac where the app gave its root, else the app's own.
+ */
+function isSidebarServer(config: BackendConfig): boolean {
+  const root = agentLocalRoot();
+  return root ? isThisMacPage(config, root) : isAppServer(config);
+}
+
 export function App() {
   const scheme = useColorScheme();
   useJupyterLabTheme(scheme);
@@ -317,6 +328,14 @@ export function App() {
    * connection moves what is kept by its path.
    */
   const pendingMove = useRef(launchMove(window.ganymedeMoved, launch.open));
+  /**
+   * The app's sidebar moves no page had confirmed (#1232), and those it told
+   * of while the page wasn't connected to that server: its next connection
+   * there applies them.
+   */
+  const pendingUnheard = useRef(unheardMoves(window.ganymedeUnheardMoves));
+  /** The ids of the moves applied: the app keeps each until it reads it here. */
+  const [heardMoves, setHeardMoves] = useState<string[]>([]);
   /**
    * The Mac app opens a DuckDB console in a tab of its own (#729): its page
    * is loaded with `console=duckdb`, shows the console for `dir` once
@@ -388,22 +407,35 @@ export function App() {
         at,
         keptSince,
         on: b = backendRef.current,
-      }: { unlinked?: boolean; at?: number; keptSince?: number; on?: Backend } = {},
+        stored = true,
+      }: {
+        unlinked?: boolean;
+        at?: number;
+        keptSince?: number;
+        on?: Backend;
+        /** False when another page has moved what is kept by path: only this page's own follows. */
+        stored?: boolean;
+      } = {},
     ) => {
       // The view chosen for a notebook goes with it.
       if (b) {
         const scope = recentsKey(b.config);
         moveChosenViews(scope, from, to);
-        movePositions(scope, from, to, keptSince);
-        moveNotifyFinished(scope, from, to);
-        // The recent consoles in it follow, as the one shown does (#735).
-        moveConsoleFolders(scope, from, to);
-        // A folder unlinked from the app can come back, and its notebooks'
-        // conversations with it (#1226): their keys stay.
-        if (!unlinked) moveAgentStorageKeys(b.config, from, to, agentLocalRoot(), at);
-        const localRecovery = getLocalRecoveryStore();
-        if (to === null) void localRecovery.removeUnder(scope, from);
-        else void localRecovery.moveUnder(scope, from, to, keptSince);
+        if (stored) {
+          movePositions(scope, from, to, keptSince);
+          moveNotifyFinished(scope, from, to);
+          // The recent consoles in it follow, as the one shown does (#735).
+          moveConsoleFolders(scope, from, to);
+          // A folder unlinked from the app can come back, and its notebooks'
+          // conversations with it (#1226): their keys stay.
+          if (!unlinked) {
+            const late = keptSince !== undefined;
+            moveAgentStorageKeys(b.config, from, to, agentLocalRoot(), at, late);
+          }
+          const localRecovery = getLocalRecoveryStore();
+          if (to === null) void localRecovery.removeUnder(scope, from, keptSince);
+          else void localRecovery.moveUnder(scope, from, to, keptSince);
+        }
       }
       setDuckFolder(f =>
         f === undefined || !within(f, from)
@@ -552,30 +584,40 @@ export function App() {
   /**
    * Moves what is kept by a file's or folder's path along with a move or
    * delete (`to` null) the app made on `on`'s server: from its sidebar
-   * (`file-moved`), or while it was closed (`ganymedeMoved`, #1224).
+   * (`file-moved`), while it was closed (`ganymedeMoved`, #1224), or that no
+   * page has confirmed (`ganymedeUnheardMoves`, #1232).
    * `report`: whether the app's device ledger still has to hear of it.
-   * `atLaunch`: the move was made while the app was closed, so drafts and
-   * reading positions saved at the old path after `at` stay there, of a
+   * `atLaunch`: this page hears of the move only now, as it loads, so drafts
+   * and reading positions saved at the old path after `at` stay there, of a
    * notebook made since (#1232). Not for `file-moved`: a page with the moved
    * notebook open may save one under the old path after the move, before it
    * hears.
+   * `stored`: false when another page has applied it, so only what this page
+   * shows follows.
    */
   const followMove = useCallback(
     (
       on: Backend,
       move: { from: string; to: string | null; at?: number },
-      { report = true, atLaunch = false }: { report?: boolean; atLaunch?: boolean } = {},
+      {
+        report = true,
+        atLaunch = false,
+        stored = true,
+      }: { report?: boolean; atLaunch?: boolean; stored?: boolean } = {},
     ) => {
       const key = recentsKey(on.config);
       const keptSince = atLaunch ? move.at : undefined;
-      followFolder(move.from, move.to, { at: move.at, keptSince, on });
+      followFolder(move.from, move.to, { at: move.at, keptSince, on, stored });
       if (move.to === null) {
+        if (!stored) return;
         forgetRecent(key, move.from);
         if (report) reportDeleted(move.from);
       } else {
-        moveRecent(key, move.from, move.to);
-        // Kept device permissions follow too (#383).
-        if (report) reportMoved(move.from, move.to);
+        if (stored) {
+          moveRecent(key, move.from, move.to);
+          // Kept device permissions follow too (#383).
+          if (report) reportMoved(move.from, move.to);
+        }
         // The app opens the moved notebook next, in a later task: move
         // the open path now, so no render between the two sees the
         // run's sheet on another path and closes it. A run keeps going.
@@ -586,6 +628,11 @@ export function App() {
     },
     [followFolder, followRun, setOpenPath],
   );
+  /** Marks a move applied, for the other pages of this origin and the app (#1232). */
+  const confirmMove = useCallback((id: string) => {
+    markMoveApplied(id);
+    setHeardMoves(ids => [...ids, id]);
+  }, []);
   const [controller, setController] = useState<NotebookController>();
   const controllerRef = useRef(controller);
   controllerRef.current = controller;
@@ -850,11 +897,29 @@ export function App() {
           setWaiting(false);
           const moved = pendingMove.current;
           pendingMove.current = undefined;
+          // The sidebar's paths, so only for its server, as with `file-moved`.
+          const unheard = isSidebarServer(b.config) ? pendingUnheard.current.splice(0) : [];
+          // `report: false`: the app told its ledger when it moved each file,
+          // and a report now has no time, so it could take the permissions of
+          // a newer notebook at the old path away (#1232).
+          const follow = (m: (typeof unheard)[number]) => {
+            const stored = !isMoveApplied(m.id);
+            // Marked before anything changes, so no other page applies it too.
+            confirmMove(m.id);
+            followMove(b, m, { report: false, atLaunch: true, stored });
+          };
+          // All before anything opens, so it finds what was kept for it. The
+          // launch's own move goes in among them by its time. Picking another
+          // server drops `pendingOpen` (`switchBackend`), so that one is of
+          // the app's server or its mount.
+          const launched =
+            pendingOpen.current && moved ? { ...moved, to: pendingOpen.current } : undefined;
+          const earlier = (m: (typeof unheard)[number]) =>
+            launched?.at === undefined || m.at <= launched.at;
+          unheard.filter(earlier).forEach(follow);
+          if (launched) followMove(b, launched, { atLaunch: true });
+          unheard.filter(m => !earlier(m)).forEach(follow);
           if (pendingOpen.current) {
-            // Before the notebook opens, so it finds what was kept for it.
-            // Picking another server drops `pendingOpen` (`switchBackend`),
-            // so this is the app's server or its mount.
-            if (moved) followMove(b, { ...moved, to: pendingOpen.current }, { atLaunch: true });
             setOpenPath(pendingOpen.current);
             pendingOpen.current = undefined;
           } else {
@@ -915,7 +980,7 @@ export function App() {
       clearTimeout(timer);
       timer = undefined;
     };
-  }, [config, setOpenPath, followMove]);
+  }, [config, setOpenPath, followMove, confirmMove]);
 
   // The start screen's pick, once its browser backend is up (#815). An
   // effect on the backend rather than a step of the connection's success
@@ -1391,10 +1456,26 @@ export function App() {
         // a window on another server of this Mac, with that server's paths,
         // and has told its own device ledger then (#1226).
         const move = fileMove(arg);
-        if (!backend || !move) return false;
-        const thisMac = isThisMacPage(backend.config, agentLocalRoot());
-        if (!thisMac && !isAppServer(backend.config)) return false;
-        followMove(backend, move, { report: !thisMac });
+        if (!move) return false;
+        if (!backend || !isSidebarServer(backend.config)) {
+          // One with an id waits until the page connects to that server (#1232).
+          pendingUnheard.current.push(...unheardMoves([move]));
+          return false;
+        }
+        if (move.id && isMoveAppliedHere(move.id)) {
+          // The page applied it as it connected, and the command waited in the
+          // app's queue: moving what is kept by path a second time could undo
+          // a later move (#1232). A console begun since has the old folder.
+          followMove(backend, move, { stored: false });
+          if (move.to !== null) {
+            moveConsoleFolders(recentsKey(backend.config), move.from, move.to);
+          }
+          return true;
+        }
+        // Also when another page has applied it: this one may have saved a
+        // draft at the old path since.
+        followMove(backend, move, { report: isAppServer(backend.config) });
+        if (move.id) confirmMove(move.id);
         return true;
       }
       case 'show-shortcuts':
@@ -2157,6 +2238,7 @@ export function App() {
           ? { query: findQuery, matches: [], more: 0 }
           : null,
       variables: JSON.parse(variablesKey) as PageState['variables'],
+      ...(heardMoves.length ? { heardMoves } : {}),
     });
   }, [
     openPath,
@@ -2177,6 +2259,7 @@ export function App() {
     hostGrants,
     findQuery,
     liveMarkdown,
+    heardMoves,
   ]);
 
   // What the command palette lists, now: for its rows, and to find the

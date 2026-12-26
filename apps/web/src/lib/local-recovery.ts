@@ -79,7 +79,11 @@ export interface LocalRecoveryStore {
   get(scope: string, path: string): Promise<LocalRecoverySnapshot | undefined>;
   save(input: SaveLocalRecoveryInput): Promise<SaveLocalRecoveryResult>;
   remove(scope: string, path: string): Promise<void>;
-  removeUnder(scope: string, path: string): Promise<void>;
+  /**
+   * Removes the snapshots at or inside `path`. With `keptSince` (ms), one
+   * updated after it stays, as with `moveUnder`.
+   */
+  removeUnder(scope: string, path: string, keptSince?: number): Promise<void>;
   /**
    * Moves the snapshots at or inside `from` to the same places under `to`.
    * With `keptSince` (ms), one updated after it stays where it is: it is of
@@ -351,10 +355,14 @@ export function createMemoryLocalRecoveryStore(
       });
     },
 
-    removeUnder(scope, path) {
+    removeUnder(scope, path, keptSince) {
       return enqueue(() => {
         for (const [k, record] of records) {
-          if (record.scope === scope && within(record.path, path)) {
+          if (
+            record.scope === scope &&
+            within(record.path, path) &&
+            !(keptSince !== undefined && record.updatedAtMs > keptSince)
+          ) {
             records.delete(k);
           }
         }
@@ -609,7 +617,7 @@ export function createIndexedDbLocalRecoveryStore(
       });
     },
 
-    removeUnder(scope, path) {
+    removeUnder(scope, path, keptSince) {
       return enqueue(async () => {
         const db = cachedDb ?? (await openDb());
         if (!db) return;
@@ -620,7 +628,12 @@ export function createIndexedDbLocalRecoveryStore(
           const rawAll = await requestToPromise(store.getAll());
           for (const item of rawAll) {
             const parsed = parseStoredRecord(item);
-            if (parsed && parsed.scope === scope && within(parsed.path, path)) {
+            if (
+              parsed &&
+              parsed.scope === scope &&
+              within(parsed.path, path) &&
+              !(keptSince !== undefined && parsed.updatedAtMs > keptSince)
+            ) {
               store.delete(parsed.key);
             }
           }

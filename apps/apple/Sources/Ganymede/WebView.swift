@@ -615,6 +615,8 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         kernels.downgrade(
             to: view, place: place, settings: settings,
             name: { AppModel.shared.machineName($0) }, deviceName: Places.deviceName)
+        // This Mac's moves are not a machine's page's to apply (#1232).
+        unheard = []
         installPageScripts(on: view, loaded: loaded, place: place, settings: settings)
     }
 
@@ -651,6 +653,8 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     private let kernels = KernelHost()
     /// The restored notebook's move the page's scripts carry (#1224).
     private var move: NotebookMove?
+    /// The sidebar moves no page had confirmed when this one loaded (#1232).
+    private var unheard: [UnheardFileMove] = []
     private var codeFontObserver: CodeFontObserver?
     private var themeObserver: ThemeObserver?
     private var pyodideSettingsObserver: PyodideSettingsObserver?
@@ -702,6 +706,7 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
             place: place,
             settings: settings,
             move: move,
+            unheard: unheard,
             extraScripts: Self.extraPageScripts,
             // Not `pageRoot`, which falls back to the app server's folder
             // when this Mac's own isn't known (#1226).
@@ -859,6 +864,9 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         needsReloadAfterTermination = false
         terminatedURL = nil
         #endif
+        // Before the scripts, which carry them (#1232).
+        unheard = UnheardFileMoves.shared.moves(
+            for: place, root: AppModel.shared.thisMacRoot(for: place)?.path)
         // The person's name, for this server's origin only (#606).
         installPageScripts(on: view, loaded: url, place: place, settings: settings)
         // The ledger keeps notebooks by absolute path (#383): this device's
@@ -1406,6 +1414,8 @@ extension WebViewCoordinator {
         if message.frameInfo.isMainFrame, let state = PageState(body: message.body) {
             page?.update(state)
             kernels.showing(notebook: state.path)
+            // Applied, so no later load needs them (#1232).
+            if let ids = state.heardMoves { UnheardFileMoves.shared.heard(ids, onPort: loaded?.port) }
         }
     }
 

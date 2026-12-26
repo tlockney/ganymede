@@ -13,6 +13,7 @@ enum PageScripts {
         place: Place,
         settings: PlaceSettings,
         move: NotebookMove? = nil,
+        unheard: [UnheardFileMove],
         extraScripts: [WKUserScript] = [],
         localRoot: String?,
         pyodideDefaults: UserDefaults = UITestHarness.defaults
@@ -25,6 +26,10 @@ enum PageScripts {
         // A restored notebook that moved (#1224), before the page loads.
         if let move {
             scripts.addUserScript(move.pageScript)
+        }
+        // Sidebar moves no page has confirmed (#1232), likewise.
+        if !unheard.isEmpty {
+            scripts.addUserScript(unheard.pageScript)
         }
         // The UI theme and appearance (#856), before the page loads.
         scripts.addUserScript(ThemeStore.shared.pageScript)
@@ -47,6 +52,16 @@ enum PageScripts {
         if let script = localRootScript(localRoot, place: place) {
             scripts.addUserScript(script)
         }
+    }
+
+    /// The source of a script that sets `window.<name>` to `value`.
+    static func globalSource(_ name: String, _ value: some Encodable) -> String {
+        // JSON is a JavaScript literal, U+2028 included (ES2019).
+        // Sorted, so the same value is always the same script.
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let data = (try? encoder.encode(value)) ?? Data("null".utf8)
+        return "window.\(name) = \(String(decoding: data, as: UTF8.self));"
     }
 
     /// `window.ganymedeLocalRoot`: this Mac's own server's `root_dir`, for its
@@ -79,13 +94,8 @@ struct NotebookMove: Equatable {
             var to: String
             var at: Int64
         }
-        // JSON is a JavaScript literal, U+2028 included (ES2019).
-        // Sorted, so the same move is always the same script.
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = .sortedKeys
         let global = Global(from: from, to: to, at: Int64(at.timeIntervalSince1970 * 1000))
-        let data = (try? encoder.encode(global)) ?? Data("null".utf8)
-        return "window.ganymedeMoved = \(String(decoding: data, as: UTF8.self));"
+        return PageScripts.globalSource("ganymedeMoved", global)
     }
 
     @MainActor

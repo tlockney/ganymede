@@ -379,6 +379,15 @@ describe('native', () => {
       from: 'a',
       to: 'b',
     });
+    expect(fileMove(JSON.stringify({ from: 'a', to: null, id: 'm1' }))).toEqual({
+      from: 'a',
+      to: null,
+      id: 'm1',
+    });
+    expect(fileMove(JSON.stringify({ from: 'a', to: null, id: '' }))).toEqual({
+      from: 'a',
+      to: null,
+    });
     expect(fileMove(JSON.stringify({ from: '', to: null }))).toBeNull();
     expect(fileMove(JSON.stringify({ from: 'a' }))).toBeNull();
     expect(fileMove(JSON.stringify({ from: 'a', to: '' }))).toBeNull();
