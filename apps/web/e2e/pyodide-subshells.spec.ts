@@ -101,8 +101,10 @@ async function interruptWaiting(page: Page, code: string, index: number) {
   await expect(output(cell, 'waiting')).toBeVisible({ timeout: 120_000 });
   await page.waitForTimeout(1_000);
   await interruptButton(page).click();
-  // Well before any of these cells would end by itself.
-  await expect(output(cell, 'KeyboardInterrupt')).toBeVisible({ timeout: 10_000 });
+  // Well before any of these cells would end by itself. The cell's own error:
+  // a background task that took the signal also logs an "Unhandled" one.
+  const error = output(cell, 'KeyboardInterrupt').filter({ hasNotText: 'Unhandled' });
+  await expect(error).toBeVisible({ timeout: 10_000 });
   await waitForIdle(page, 30_000);
   return cell;
 }
