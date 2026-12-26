@@ -78,6 +78,13 @@ def test_rows_of_dicts_take_every_key():
     ]
 
 
+def test_rows_of_dicts_show_nulls_for_an_unknown_column():
+    assert resource(ROWS, columns=["name", "x"])["data"] == [
+        {"name": "a", "x": None},
+        {"name": "b", "x": None},
+    ]
+
+
 @pytest.mark.parametrize("data", [[], {}, pd.DataFrame()], ids=["list", "dict", "pandas"])
 def test_empty(data):
     out = resource(data)

@@ -70,7 +70,9 @@ reports it:
 
 The value becomes JSON. numpy and pandas scalars work, and so do
 `datetime`, `date` and `time` (as ISO 8601), `Decimal`, and sets and
-tuples (as lists). `NaN` and infinity raise `ValueError`, since JSON has
+tuples (as lists). A `timedelta`, from Python, numpy or pandas, is an
+ISO 8601 duration as in a table, such as `P1DT2H`, to the microsecond.
+numpy's and pandas' `NaT` are null. `NaN` and infinity raise `ValueError`, since JSON has
 neither, and so does a string holding a lone surrogate. A type with no
 JSON form raises `TypeError`. In a plain script, with no IPython shell,
 `result` prints its line instead.
@@ -116,7 +118,8 @@ A table shows as a cell's last expression, or with `display()`.
 | A polars `DataFrame` | |
 | A pyarrow `Table` | |
 
-`columns=` picks and orders columns. `limit=` sets how many rows the
+`columns=` picks and orders columns. A name the data doesn't have raises
+`ValueError`, except in a list of dicts, which shows nulls for it. `limit=` sets how many rows the
 output holds: 1,000 by default, at most 10,000. The output also stops at
 1,000,000 bytes of JSON, and a cell of the HTML table at 1,000
 characters. `title=` adds a caption.

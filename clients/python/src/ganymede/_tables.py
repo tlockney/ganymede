@@ -755,7 +755,8 @@ def table(
             DataFrame or pyarrow Table. A pandas index other than the
             default 0, 1, 2, ... becomes the first column or columns.
         columns: the columns to show, in order. For a list of lists, the
-            names of the positions.
+            names of the positions. A list of dicts shows nulls for a
+            name that no row has.
         limit: how many rows to put in the output, from 1; more than
             10,000 is 10,000. The output also stops at 1,000,000 bytes of
             JSON. The rest is paged through the kernel.

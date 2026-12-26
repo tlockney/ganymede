@@ -1,5 +1,5 @@
 import json
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 
 import numpy as np
@@ -45,6 +45,15 @@ def published(monkeypatch):
         (date(2020, 1, 2), "2020-01-02"),
         (datetime(2020, 1, 2, 3, tzinfo=timezone.utc), "2020-01-02T03:00:00+00:00"),
         (time(3, 4, 5), "03:04:05"),
+        (timedelta(days=1, hours=2), "P1DT2H"),
+        (pd.Timedelta(seconds=-90), "-PT1M30S"),
+        (np.timedelta64(5, "ns"), "PT0S"),
+        (np.timedelta64(5000, "ns"), "PT0.000005S"),
+        (np.timedelta64(5, "us"), "PT0.000005S"),
+        (np.timedelta64(2, "W"), "P14D"),
+        (np.timedelta64("NaT", "us"), None),
+        (np.timedelta64("NaT", "ns"), None),
+        ({"d": [np.timedelta64(3, "h")]}, {"d": ["PT3H"]}),
         (Decimal("1.50"), 1.5),
         (Decimal("12345678901234567890"), 12345678901234567890),
     ],
@@ -54,6 +63,12 @@ def test_result_values(published, value, want):
     (bundle,) = published
     assert bundle[MIME] == {"name": "n", "value": want}
     assert bundle["text/plain"] == "n = " + json.dumps(want, separators=(",", ":"))
+
+
+def test_result_takes_the_same_list_twice(published):
+    x = [1]
+    ganymede.result("n", [x, x])
+    assert published[0][MIME]["value"] == [[1], [1]]
 
 
 def test_result_without_a_value_is_null(published):

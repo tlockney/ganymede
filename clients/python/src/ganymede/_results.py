@@ -6,9 +6,11 @@ import json
 import math
 import sys
 from collections.abc import Mapping
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
+
+from ._tables import _duration
 
 RESULT_MIME = "application/vnd.ganymede.result+json"
 
@@ -27,6 +29,9 @@ def _unwrap(value: Any) -> Any:
     # Nanoseconds don't fit datetime: .item() would give a bare integer.
     if isinstance(value, np.datetime64):
         return value.astype("datetime64[us]").item()
+    # The same for durations. NaT of either kind is None.
+    if isinstance(value, np.timedelta64):
+        return value.astype("timedelta64[us]").item()
     unwrapped = value.item()
     # numpy's extended floats have no Python value, and .item() returns them.
     return float(value) if isinstance(unwrapped, np.floating) else unwrapped
@@ -55,6 +60,8 @@ def _to_json(value: Any, name: str, seen: set[int]) -> Any:
         return number
     if isinstance(value, (datetime, date, time)):
         return value.isoformat()
+    if isinstance(value, timedelta):
+        return _duration(value)
     if isinstance(value, (Mapping, list, tuple, set, frozenset)):
         if id(value) in seen:
             raise ValueError(f"result {name!r}: the value contains itself")
@@ -93,9 +100,11 @@ def _publish(bundle: dict[str, Any]) -> None:
 def result(name: str, value: Any = None) -> None:
     """Publish a named result, which the run's caller reads as JSON.
 
-    numpy and pandas scalars, ``datetime``, ``date`` and ``time`` (as ISO
-    8601), ``Decimal``, and sets and tuples (as lists) are accepted beside
-    JSON's own types. The last value published under a name wins.
+    numpy and pandas scalars, ``datetime``, ``date``, ``time`` and
+    ``timedelta`` (as ISO 8601), ``Decimal``, and sets and tuples (as
+    lists) are accepted beside JSON's own types. A duration is written as
+    ``table()`` writes it, such as ``P1DT2H``, to the microsecond; NaT is
+    null. The last value published under a name wins.
 
     Raises:
         TypeError: ``name`` isn't a string, or a value has no JSON form.
