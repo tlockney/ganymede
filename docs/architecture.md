@@ -242,7 +242,8 @@ workstation or server it is a kernelspec someone installed.
 
 [Ganymede's app](app.md) covers the last three from a user's side. The
 in-app TypeScript kernel stays on the web view's Worker (jitless V8 was
-measured and not adopted; see the [roadmap](roadmap.md#next)).
+measured and not adopted; see
+[In-app kernels as server kernels](in-app-kernel.md#where-the-kernel-core-runs-with-a-native-engine)).
 
 ## Fitting the Jupyter ecosystem
 

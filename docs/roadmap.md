@@ -149,7 +149,7 @@ pull request with a GitHub issue, and records what it learned in the
   [Attaching to a running server](reference.md#attaching-to-a-running-server)).
   Code work under [#965](https://github.com/tlockney/ganymede/issues/965)
   is merged; signed-build by-hand checks remain in
-  [ganymede-ui#399](https://github.com/tlockney/ganymede-ui/issues/399).
+  [#1258](https://github.com/tlockney/ganymede/issues/1258).
 - **Multi-root named mounts (server side).** One server serving several
   folders under a virtual read-only `/` with per-mount rooms, file IDs,
   recovery, grants, kernels, terminals, MCP discovery, `GET /api/mounts`,
