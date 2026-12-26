@@ -7680,7 +7680,9 @@ describe('API Reference in the browser (#1178)', () => {
       it('and the palette’s row says Show over the reference, and shows it', async () => {
         await start();
         fireEvent.keyDown(window, ctrlAlt);
-        await waitFor(() => expect(variables()).toBeInTheDocument());
+        // The inspector can take over a second to show on a busy CI runner
+        // (877df11 on 2026-12-26 missed the default 1 s by 19 ms).
+        await waitFor(() => expect(variables()).toBeInTheDocument(), { timeout: 3000 });
         await opened();
         expect(await window.ganymede!.command('command-palette')).toBe(true);
         await userEvent.type(await screen.findByRole('combobox', { name: 'Command' }), 'Inspector');
