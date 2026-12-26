@@ -9,6 +9,7 @@ import {
   type SetStateAction,
 } from 'react';
 import {
+  NotAnswering,
   type Backend,
   type BackendConfig,
   connect,
@@ -72,9 +73,11 @@ import type {
 } from '@ganymede-ui/agent/types';
 import type { AgentSessionHandle } from './lib/agent-runtime';
 import {
+  agentLocalRoot,
+  isThisMacPage,
+  mappedAgentStorageKey,
   moveAgentStorageKeys,
-  rememberAgentStorageKey,
-  resolveAgentStorageKey,
+  openAgentStorageKey,
   resolveAgentWorkspaceRoot,
 } from './lib/agent-workspace';
 import {
@@ -95,6 +98,7 @@ import {
   titleFor,
   withDir,
   withOpen,
+  launchMove,
 } from './lib/launch';
 import {
   agentApprovalArg,
@@ -134,8 +138,10 @@ import { agentCall } from './lib/native-agent';
 import { sendTestReport } from './lib/crash-reports';
 import { useSignals } from './lib/useSignal';
 import { fileActions, within } from './lib/file-actions';
+import { nextCheckDelay } from './lib/places';
 import { moveChosenViews, movePositions } from './lib/journal';
 import { moveNotifyFinished } from './lib/journal-notify-settings';
+import { setAppKeyboardUp } from './lib/on-screen-keyboard';
 import { setWindowActive } from './lib/window-activity';
 import { getLocalRecoveryStore } from './lib/local-recovery';
 import { useFileSearch } from './lib/search';
@@ -215,6 +221,9 @@ function emptyAgentSnapshot(settings: AgentSettings): AgentSnapshot {
   };
 }
 
+/** How long a machine's 404 counts as not mounted yet (#1224). */
+const UNKNOWN_MACHINE_MS = 60_000;
+
 /** Keeps the token out of history and the referrer. `open` is kept in step instead. */
 function stripLaunchParams(): void {
   const params = new URLSearchParams(window.location.search);
@@ -264,6 +273,7 @@ const KEEPS_REFERENCE = new Set([
   'toggle-wrap-code',
   'watch-memory',
   'window-active',
+  'on-screen-keyboard',
   'inspect-variables',
   'shutdown-kernel',
   'shutdown-others',
@@ -301,6 +311,12 @@ export function App() {
    * the connect sheet picks another backend.
    */
   const pendingOpen = useRef(launch.open);
+  /**
+   * That notebook's move while the app was closed (#1224): where it was, and
+   * when, as the app said before the page loaded, until the first
+   * connection moves what is kept by its path.
+   */
+  const pendingMove = useRef(launchMove(window.ganymedeMoved, launch.open));
   /**
    * The Mac app opens a DuckDB console in a tab of its own (#729): its page
    * is loaded with `console=duckdb`, shows the console for `dir` once
@@ -363,25 +379,42 @@ export function App() {
    * A move of the console's folder, or one it is in, keeps the console and
    * moves it along; a delete closes it, as it closes an open data file.
    */
-  const followFolder = useCallback((from: string, to: string | null) => {
-    // The view chosen for a notebook goes with it.
-    const b = backendRef.current;
-    if (b) {
-      const scope = recentsKey(b.config);
-      moveChosenViews(scope, from, to);
-      movePositions(scope, from, to);
-      moveNotifyFinished(scope, from, to);
-      // The recent consoles in it follow, as the one shown does (#735).
-      moveConsoleFolders(scope, from, to);
-      moveAgentStorageKeys(scope, from, to);
-      const localRecovery = getLocalRecoveryStore();
-      if (to === null) void localRecovery.removeUnder(scope, from);
-      else void localRecovery.moveUnder(scope, from, to);
-    }
-    setDuckFolder(f =>
-      f === undefined || !within(f, from) ? f : to === null ? undefined : to + f.slice(from.length),
-    );
-  }, []);
+  const followFolder = useCallback(
+    (
+      from: string,
+      to: string | null,
+      {
+        unlinked = false,
+        at,
+        keptSince,
+        on: b = backendRef.current,
+      }: { unlinked?: boolean; at?: number; keptSince?: number; on?: Backend } = {},
+    ) => {
+      // The view chosen for a notebook goes with it.
+      if (b) {
+        const scope = recentsKey(b.config);
+        moveChosenViews(scope, from, to);
+        movePositions(scope, from, to, keptSince);
+        moveNotifyFinished(scope, from, to);
+        // The recent consoles in it follow, as the one shown does (#735).
+        moveConsoleFolders(scope, from, to);
+        // A folder unlinked from the app can come back, and its notebooks'
+        // conversations with it (#1226): their keys stay.
+        if (!unlinked) moveAgentStorageKeys(b.config, from, to, agentLocalRoot(), at);
+        const localRecovery = getLocalRecoveryStore();
+        if (to === null) void localRecovery.removeUnder(scope, from);
+        else void localRecovery.moveUnder(scope, from, to, keptSince);
+      }
+      setDuckFolder(f =>
+        f === undefined || !within(f, from)
+          ? f
+          : to === null
+            ? undefined
+            : to + f.slice(from.length),
+      );
+    },
+    [],
+  );
   const [mountEvents, setMountEvents] = useState<Array<{ seq: number; event: MountEvent }>>([]);
   const mounts = useMounts(backend, event => {
     setMountEvents(prev => {
@@ -395,7 +428,7 @@ export function App() {
         controllerRef.current?.discard();
         setOpenPath(undefined);
       }
-      followFolder(event.name, null);
+      followFolder(event.name, null, { unlinked: true });
       setFolder(f => (within(f, event.name) ? '' : f));
       setSidebarRoot(r => (within(r, event.name) ? '' : r));
       setRunFor(r => (r && within(r.path, event.name) ? undefined : r));
@@ -417,6 +450,13 @@ export function App() {
   const effectiveFolder = native ? nativeWritableFolder : folder;
   const [error, setError] = useState<string>();
   const [connecting, setConnecting] = useState(false);
+  /**
+   * The machine didn't answer and the page keeps trying (#1224). `unknown`:
+   * the app's server has had no machine with that id for a while.
+   */
+  const [waiting, setWaiting] = useState<false | 'silent' | 'unknown'>(false);
+  /** Ends the wait between two tries now; the Retry button. */
+  const retryNow = useRef<() => void>(undefined);
   // Never open at the start: with nothing saved, the start screen offers
   // Try a Notebook, Open a Notebook… and Connect to a Server… (#815), and
   // the sheet opens behind the last. The Apple apps always have a config.
@@ -501,13 +541,50 @@ export function App() {
         moveChosenViews(scope, from, to);
         movePositions(scope, from, to);
         moveNotifyFinished(scope, from, to);
-        moveAgentStorageKeys(scope, from, to);
+        moveAgentStorageKeys(b.config, from, to, agentLocalRoot());
         void getLocalRecoveryStore().moveUnder(scope, from, to);
       }
       setOpenPath(p => (p === from ? to : p));
       followRun(from, to);
     },
     [followRun, setOpenPath],
+  );
+  /**
+   * Moves what is kept by a file's or folder's path along with a move or
+   * delete (`to` null) the app made on `on`'s server: from its sidebar
+   * (`file-moved`), or while it was closed (`ganymedeMoved`, #1224).
+   * `report`: whether the app's device ledger still has to hear of it.
+   * `atLaunch`: the move was made while the app was closed, so drafts and
+   * reading positions saved at the old path after `at` stay there, of a
+   * notebook made since (#1232). Not for `file-moved`: a page with the moved
+   * notebook open may save one under the old path after the move, before it
+   * hears.
+   */
+  const followMove = useCallback(
+    (
+      on: Backend,
+      move: { from: string; to: string | null; at?: number },
+      { report = true, atLaunch = false }: { report?: boolean; atLaunch?: boolean } = {},
+    ) => {
+      const key = recentsKey(on.config);
+      const keptSince = atLaunch ? move.at : undefined;
+      followFolder(move.from, move.to, { at: move.at, keptSince, on });
+      if (move.to === null) {
+        forgetRecent(key, move.from);
+        if (report) reportDeleted(move.from);
+      } else {
+        moveRecent(key, move.from, move.to);
+        // Kept device permissions follow too (#383).
+        if (report) reportMoved(move.from, move.to);
+        // The app opens the moved notebook next, in a later task: move
+        // the open path now, so no render between the two sees the
+        // run's sheet on another path and closes it. A run keeps going.
+        const { from, to } = move;
+        setOpenPath(p => (p && within(p, from) ? to + p.slice(from.length) : p));
+        followRun(from, to);
+      }
+    },
+    [followFolder, followRun, setOpenPath],
   );
   const [controller, setController] = useState<NotebookController>();
   const controllerRef = useRef(controller);
@@ -749,63 +826,96 @@ export function App() {
   useEffect(() => {
     if (!config) return;
     let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let failures = 0;
+    const started = Date.now();
     setConnecting(true);
+    setWaiting(false);
     setError(undefined);
     setOpenPath(undefined);
     // A console is of the server it started on: its folder is that one's.
     setDuckFolder(undefined);
-    connect(config)
-      .then(b => {
-        if (cancelled) {
-          b.services.dispose();
-          return;
-        }
-        saveConfig(config);
-        // The old backend's services go once the panes closed on it are
-        // done with them (the effect on `backend` below).
-        setBackend(b);
-        setSheetOpen(false);
-        if (pendingOpen.current) {
-          setOpenPath(pendingOpen.current);
-          pendingOpen.current = undefined;
-        } else {
-          // Whatever the page opened on the old backend while this one was
-          // slow closes (#1282): the pane would re-key to the new backend
-          // and load the same path from a server that may not have it. The
-          // pane's last save goes through the old backend's services (#792).
-          setOpenPath(undefined);
-          // And so does a close still waiting on that notebook's save: its
-          // Unsaved edits dialog would be for a notebook already gone.
-          closeTry.current++;
-          // Mirrors `switchBackend` (the openPath effect clears it too).
-          setBlockedClose(undefined);
-          if (pendingConsole.current !== undefined) {
-            // A tab's own record, if it has one (a restored tab, a reopened
-            // console), else a new console with the tab's id (#735).
-            const c = startConsole(
-              recentsKey(b.config),
-              pendingSession.current,
-              pendingConsole.current,
-            );
-            setDuck({ id: c.id, name: c.name });
-            setDuckFolder(c.folder);
-          } else {
-            setDuckFolder(undefined);
+    const attempt = () => {
+      connect(config)
+        .then(b => {
+          if (cancelled) {
+            b.services.dispose();
+            return;
           }
-        }
-        pendingConsole.current = undefined;
-        pendingSession.current = undefined;
-      })
-      .catch(e => {
-        if (cancelled) return;
-        setError(e instanceof Error ? e.message : String(e));
-        setSheetOpen(true);
-      })
-      .finally(() => !cancelled && setConnecting(false));
+          saveConfig(config);
+          // The old backend's services go once the panes closed on it are
+          // done with them (the effect on `backend` below).
+          setBackend(b);
+          setSheetOpen(false);
+          setWaiting(false);
+          const moved = pendingMove.current;
+          pendingMove.current = undefined;
+          if (pendingOpen.current) {
+            // Before the notebook opens, so it finds what was kept for it.
+            // Picking another server drops `pendingOpen` (`switchBackend`),
+            // so this is the app's server or its mount.
+            if (moved) followMove(b, { ...moved, to: pendingOpen.current }, { atLaunch: true });
+            setOpenPath(pendingOpen.current);
+            pendingOpen.current = undefined;
+          } else {
+            // Whatever the page opened on the old backend while this one was
+            // slow closes (#1282): the pane would re-key to the new backend
+            // and load the same path from a server that may not have it. The
+            // pane's last save goes through the old backend's services (#792).
+            setOpenPath(undefined);
+            // And so does a close still waiting on that notebook's save: its
+            // Unsaved edits dialog would be for a notebook already gone.
+            closeTry.current++;
+            // Mirrors `switchBackend` (the openPath effect clears it too).
+            setBlockedClose(undefined);
+            if (pendingConsole.current !== undefined) {
+              // A tab's own record, if it has one (a restored tab, a reopened
+              // console), else a new console with the tab's id (#735).
+              const c = startConsole(
+                recentsKey(b.config),
+                pendingSession.current,
+                pendingConsole.current,
+              );
+              setDuck({ id: c.id, name: c.name });
+              setDuckFolder(c.folder);
+            } else {
+              setDuckFolder(undefined);
+            }
+          }
+          pendingConsole.current = undefined;
+          pendingSession.current = undefined;
+        })
+        .catch(e => {
+          if (cancelled) return;
+          if (config.kind === 'ganymede' && config.machine && e instanceof NotAnswering) {
+            // A machine is mounted soon after launch: still none after a
+            // minute, the app may not have it at all.
+            const unknown = e.status === 404 && Date.now() - started >= UNKNOWN_MACHINE_MS;
+            setWaiting(unknown ? 'unknown' : 'silent');
+            timer = setTimeout(tryNow, nextCheckDelay(++failures));
+            return;
+          }
+          setWaiting(false);
+          setError(e instanceof Error ? e.message : String(e));
+          setSheetOpen(true);
+        })
+        .finally(() => !cancelled && setConnecting(false));
+    };
+    // Only between tries: a second press while one is out starts no other.
+    const tryNow = () => {
+      if (timer === undefined) return;
+      clearTimeout(timer);
+      timer = undefined;
+      attempt();
+    };
+    retryNow.current = tryNow;
+    attempt();
     return () => {
       cancelled = true;
+      clearTimeout(timer);
+      timer = undefined;
     };
-  }, [config, setOpenPath]);
+  }, [config, setOpenPath, followMove]);
 
   // The start screen's pick, once its browser backend is up (#815). An
   // effect on the backend rather than a step of the connection's success
@@ -1277,25 +1387,14 @@ export function App() {
         // The app's sidebar renames and deletes with the file system, which
         // the contents manager doesn't hear of (#240).
         // Its sidebar lists the app's own files, so only that server's
-        // Recents follow: a remote one may hold the same path.
+        // Recents follow: a remote one may hold the same path. It also tells
+        // a window on another server of this Mac, with that server's paths,
+        // and has told its own device ledger then (#1226).
         const move = fileMove(arg);
-        if (!backend || !move || !isAppServer(backend.config)) return false;
-        const key = recentsKey(backend.config);
-        followFolder(move.from, move.to);
-        if (move.to === null) {
-          forgetRecent(key, move.from);
-          reportDeleted(move.from);
-        } else {
-          moveRecent(key, move.from, move.to);
-          // Kept device permissions follow too (#383).
-          reportMoved(move.from, move.to);
-          // The app opens the moved notebook next, in a later task: move
-          // the open path now, so no render between the two sees the
-          // run's sheet on another path and closes it. A run keeps going.
-          const { from, to } = move;
-          setOpenPath(p => (p && within(p, from) ? to + p.slice(from.length) : p));
-          followRun(from, to);
-        }
+        if (!backend || !move) return false;
+        const thisMac = isThisMacPage(backend.config, agentLocalRoot());
+        if (!thisMac && !isAppServer(backend.config)) return false;
+        followMove(backend, move, { report: !thisMac });
         return true;
       }
       case 'show-shortcuts':
@@ -1362,6 +1461,10 @@ export function App() {
       case 'window-active':
         if (arg !== 'on' && arg !== 'off') return false;
         setWindowActive(arg === 'on');
+        return true;
+      case 'on-screen-keyboard':
+        if (arg !== 'on' && arg !== 'off') return false;
+        setAppKeyboardUp(arg === 'on');
         return true;
       case 'inspect-variables':
         if (arg !== 'on' && arg !== 'off') return false;
@@ -1749,22 +1852,24 @@ export function App() {
   shownRef.current = shown;
   const agentViewing = (showInspector && inspectorTab === 'agent') || appAgent;
   const agentNotebookPath = openPath && !dataKind(openPath) && !openFailed ? openPath : undefined;
-  const agentKey =
-    backend && agentNotebookPath
-      ? resolveAgentStorageKey(recentsKey(backend.config), agentNotebookPath)
-      : undefined;
   const [loadedAgentKey, setLoadedAgentKey] = useState<string>();
+  // The key is looked up here, not in render: opening the agent may mint and
+  // store one (#1226). A rename moves the entry first, here or in another page
+  // told of it, so the same key comes back and the session stays.
   useEffect(() => {
-    if (!agentSettings.enabled || !agentKey) {
+    const config = backend?.config;
+    if (!agentSettings.enabled || !config || !agentNotebookPath) {
       setLoadedAgentKey(undefined);
       return;
     }
+    const root = agentLocalRoot();
     if (agentViewing) {
-      setLoadedAgentKey(agentKey);
+      setLoadedAgentKey(openAgentStorageKey(config, agentNotebookPath, root));
     } else {
-      setLoadedAgentKey(prev => (prev === agentKey ? prev : undefined));
+      const mapped = mappedAgentStorageKey(config, agentNotebookPath, root);
+      setLoadedAgentKey(prev => (prev === mapped ? prev : undefined));
     }
-  }, [agentSettings.enabled, agentKey, agentViewing]);
+  }, [agentSettings.enabled, backend, agentNotebookPath, agentViewing]);
   const [agentSnapshot, setAgentSnapshot] = useState<AgentSnapshot>(() =>
     emptyAgentSnapshot(agentSettings),
   );
@@ -1799,10 +1904,6 @@ export function App() {
         macRootServer,
       });
     };
-    const initialPath = shownRef.current?.path ?? openPathRef.current;
-    if (initialPath) {
-      rememberAgentStorageKey(recentsKey(backend.config), initialPath, loadedAgentKey);
-    }
     const ready = import('./lib/agent-runtime')
       .then(async ({ createAgentSession }) => {
         if (cancelled) return null;
@@ -2017,6 +2118,7 @@ export function App() {
       runParams: runAvailable(backend),
       accessWanted: JSON.parse(accessKey) as string[],
       cellType: shown?.cellType ?? null,
+      editingCell: shown?.editingCell ?? false,
       activeCell: shown?.activeCell ?? null,
       cellCount: shown?.cellCount ?? 0,
       notebookOpen: !!shown,
@@ -2299,7 +2401,8 @@ export function App() {
                 openPath,
                 controller,
                 setOpenPath,
-                onMoved: followFolder,
+                // The person may be on another server by the time it is done.
+                onMoved: (from, to) => followFolder(from, to, { on: backend }),
               })
             }
           />
@@ -2384,6 +2487,24 @@ export function App() {
                 onLoadError={onLoadError}
                 onRenamed={followRename}
               />
+            ) : waiting ? (
+              <div className="pane-message" role="status">
+                <p>
+                  {waiting === 'unknown'
+                    ? `${machineName} isn’t connected in Settings, or its connection hasn’t come up.`
+                    : `Couldn’t reach ${machineName}.`}
+                </p>
+                <p>
+                  {pendingOpen.current
+                    ? `${pendingOpen.current.split('/').pop()} opens when it answers.`
+                    : 'Reconnecting when it answers.'}
+                </p>
+                <p>
+                  <button className="pane-message-action" onClick={() => retryNow.current?.()}>
+                    Retry
+                  </button>
+                </p>
+              </div>
             ) : (
               <EmptyState
                 backend={backend}

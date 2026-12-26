@@ -9,6 +9,13 @@ import UIKit
 class GanymedeUITestCase: XCTestCase {
     var rootDir: URL!
     var app: XCUIApplication!
+    /// The app's kernel log for this test (KernelTrace.swift), outside
+    /// `rootDir` so the sidebar doesn't list it.
+    private var kernelLog: URL?
+    /// What that log holds so far; empty when nothing wrote one.
+    var kernelLogText: String {
+        kernelLog.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+    }
 
     #if os(macOS)
     nonisolated static let defaultKernelName = "cdp-node"
@@ -24,15 +31,20 @@ class GanymedeUITestCase: XCTestCase {
         rootDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("ganymede-xcuitest-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: rootDir, withIntermediateDirectories: true)
+        kernelLog = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ganymede-kernel-log-\(UUID().uuidString).txt", isDirectory: false)
     }
 
     override func tearDownWithError() throws {
         app?.terminate()
+        let failed = testRun.map { $0.failureCount + $0.unexpectedExceptionCount > 0 } ?? false
         if let rootDir {
-            if let run = testRun, run.failureCount + run.unexpectedExceptionCount > 0 {
-                printKeyLog(rootDir)
-            }
+            if failed { printKeyLog(rootDir) }
             try? FileManager.default.removeItem(at: rootDir)
+        }
+        if failed { printKernelLog() }
+        if let kernelLog {
+            try? FileManager.default.removeItem(at: kernelLog)
         }
         try super.tearDownWithError()
     }
@@ -45,6 +57,18 @@ class GanymedeUITestCase: XCTestCase {
         let file = rootDir.appendingPathComponent("key-log.txt")
         guard let log = try? String(contentsOf: file, encoding: .utf8) else { return }
         print("==== KEY LOG BEGIN\n\(log)==== KEY LOG END")
+    }
+
+    /// What passed between the app and its in-app kernels (#1249), printed
+    /// when a test fails.
+    private func printKernelLog() {
+        let log = kernelLogText
+        guard !log.isEmpty else {
+            // Not every test starts an in-app kernel.
+            print("==== KERNEL LOG: no kernel log was written")
+            return
+        }
+        print("==== KERNEL LOG BEGIN\n\(log)==== KERNEL LOG END")
     }
 
     // MARK: - Launch
@@ -60,6 +84,8 @@ class GanymedeUITestCase: XCTestCase {
         remoteAllowDevice: Bool = false,
         windowSize: String? = nil,
         keepState: Bool = false,
+        restoresWindows: Bool = false,
+        link: URL? = nil,
         extraArguments: [String] = [],
         extraEnvironment: [String: String] = [:]
     ) -> XCUIApplication {
@@ -68,7 +94,9 @@ class GanymedeUITestCase: XCTestCase {
         #if os(macOS)
         // Prevent AppKit NSPersistentUIManager from restoring window frames,
         // collapsed split views, or @SceneStorage after app.terminate() (#920).
-        args += ["-ApplePersistenceIgnoreState", "YES", "-NSQuitAlwaysKeepsWindows", "NO"]
+        // A test of restoration (#1224) passes the opposite.
+        args += ["-ApplePersistenceIgnoreState", restoresWindows ? "NO" : "YES",
+                 "-NSQuitAlwaysKeepsWindows", restoresWindows ? "YES" : "NO"]
         #endif
         if let appearance {
             args += ["--uitest-appearance", appearance]
@@ -85,6 +113,9 @@ class GanymedeUITestCase: XCTestCase {
         if remoteAllowDevice {
             args.append("--uitest-remote-allow-device")
         }
+        if let kernelLog {
+            args += ["--uitest-kernel-log", kernelLog.path]
+        }
         if let windowSize {
             args += ["--uitest-window-size", windowSize]
         }
@@ -96,7 +127,12 @@ class GanymedeUITestCase: XCTestCase {
         for (key, value) in extraEnvironment {
             application.launchEnvironment[key] = value
         }
+        #if os(iOS)
+        // A launch by a link, with the same arguments.
+        if let link { application.open(link) } else { application.launch() }
+        #else
         application.launch()
+        #endif
         self.app = application
         return application
     }
@@ -245,7 +281,7 @@ class GanymedeUITestCase: XCTestCase {
         return false
     }
 
-    /// Asks `apple/scripts/run-uitests.sh`, outside the Simulator, to sample
+    /// Asks `apps/apple/scripts/run-uitests.sh`, outside the Simulator, to sample
     /// the app's and WebKit's processes (#1230), and waits for it: what a
     /// hang's main thread is doing, in the CI log and the results folder.
     /// Does nothing when the tests run without that script.
@@ -678,7 +714,7 @@ struct RemoteTestConfig {
 
     static func fromEnvironment() throws -> RemoteTestConfig {
         guard let config = fromEnvironmentIfPresent() else {
-            throw XCTSkip("Set UITEST_REMOTE_URL/TOKEN (via apple/scripts/run-uitests.sh) to run connected-machine UI tests")
+            throw XCTSkip("Set UITEST_REMOTE_URL/TOKEN (via apps/apple/scripts/run-uitests.sh) to run connected-machine UI tests")
         }
         return config
     }

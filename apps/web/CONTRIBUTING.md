@@ -1,6 +1,6 @@
 # Contributing
 
-Work is tracked in [GitHub issues](https://github.com/tlockney/ganymede-ui/issues).
+Work is tracked in [GitHub issues](https://github.com/tlockney/ganymede/issues).
 Each change is a pull request that links the issue it resolves
 (`Closes #N`), passes CI, and adds a short dev-log entry under
 `docs/notes/`, as [docs/notes.md](docs/notes.md) describes.
@@ -44,9 +44,9 @@ hand on the branch with a spec, a test title for `grep` and a repeat count
 timeout (30 min). It runs in Chromium and is not part of PR CI (#1431). GitHub
 dispatches only a workflow that exists on the default branch, so this works on
 branches once it is on `main`. Native XCUITest suites (`GanymedeUITests` and
-`GanymedeUITests-iOS`, `apple/scripts/run-uitests.sh`) and automated dark
+`GanymedeUITests-iOS`, `apps/apple/scripts/run-uitests.sh`) and automated dark
 and light Fremont Bridge screenshot captures
-(`apple/scripts/capture-screenshots.sh`) run nightly in
+(`apps/apple/scripts/capture-screenshots.sh`) run nightly in
 `.github/workflows/apple-ui-tests.yml` (#919). Pull-request CI is
 `.github/workflows/apps.yml` at the repository root, with jobs named by
 platform: `web-build` (checks, unit tests, build), `web-device`,
@@ -95,7 +95,7 @@ static site), the Mac app and the TestFlight build. See
 [docs/releasing.md](../../docs/releasing.md) and [CHANGELOG.md](CHANGELOG.md).
 
 Each pull request also gets an independent review from a Claude session
-that didn't write it; [CLAUDE.md](CLAUDE.md#independent-review) has the
+that didn't write it; [CLAUDE.md](../../CLAUDE.md#independent-review) has the
 rules, including those for `spike` PRs.
 
 [docs/architecture.md](docs/architecture.md) describes how the app is put
@@ -103,18 +103,22 @@ together; the Ganymede site renders `docs/*.md` (all but `notes.md`) under
 [ganymede-server.com/docs/ganymede-ui](https://ganymede-server.com/docs/ganymede-ui/).
 
 The app is a client of Ganymede's REST and websocket API, which matches
-`jupyter_server`. Changes the app needs from the server go to
-[tlockney/ganymede](https://github.com/tlockney/ganymede) as issues there.
+`jupyter_server`. Changes the app needs from the server are made in
+`crates/`.
 
 ## Dependency overrides
 
-`package.json` has an `overrides` block. Three entries exist only to
+`package.json` has an `overrides` block. Four entries exist only to
 clear advisories that a dependency's own ranges don't allow:
 
 - `@jupyterlab/apputils` gets `sanitize-html` 2.18.2. Its own range is
   `~2.13.1`, which has several sanitize-html advisories (#546).
 - `mermaid` is pinned to 12.4.1. `@jupyterlab/mermaid` asks for `^11`,
   whose `katex ^0.16` has GHSA-238p-pmpm-9mq7; 12.4.1 uses katex 0.18.x.
+- `linkedom` gets `htmlparser2` 12.0.0. 0.18.15, its latest, asks for
+  `^10.1.0`, which brings in `domutils` 3, and no 3.x release fixes its
+  advisories, GHSA-42h4-gpjh-8xhf among them (#1240). linkedom only uses
+  htmlparser2's `Parser`. The app ships linkedom for `jupyter.chart`.
 - `workbox-build` gets `glob` 15.0.5. `workbox-build` 7.4.1 asks for
   `glob ^11`, which carries GHSA-c6wh-w8c3-cv3g and GHSA-3g3m-2fjr-6pw4
   and pulls in a minimatch with GHSA-g3hv-75wg-m249 and

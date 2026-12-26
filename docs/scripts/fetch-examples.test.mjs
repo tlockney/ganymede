@@ -12,7 +12,7 @@ test("Markdown cells are kept from Vue, and the source note follows the title", 
   const { markdown } = render(nb([{ cell_type: "markdown", source: ["# Title\n", "{{ x }}"] }]), "01 A.ipynb");
   assert.match(markdown, /^<div v-pre>\n\n# Title\n\n<\/div>\n\n> \[!NOTE\]/);
   assert.match(markdown, /<div v-pre>\n\n\{\{ x \}\}\n\n<\/div>\n$/);
-  assert.match(markdown, /\[The notebook\]\(https:\/\/github\.com\/tlockney\/ganymede-ui\/blob\/main\/examples\/01%20A\.ipynb\)/);
+  assert.match(markdown, /\[The notebook\]\(https:\/\/github\.com\/tlockney\/ganymede\/blob\/main\/apps\/web\/examples\/01%20A\.ipynb\)/);
 });
 
 test("outputs", () => {

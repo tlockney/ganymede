@@ -21,7 +21,7 @@ JUPYTER_CONFIG_DIR and XDG_CONFIG_HOME point inside it, so the person's own
 ~/.jupyter, ~/.config/ganymede and ~/Library/Jupyter/runtime are not
 touched. Run on a Mac after bootstrap and a build:
 
-    apple/scripts/check-mcp-cli.py [--cli <ganymede>] [--app <Ganymede.app>]
+    apps/apple/scripts/check-mcp-cli.py [--cli <ganymede>] [--app <Ganymede.app>]
 """
 
 import argparse
@@ -245,7 +245,7 @@ def main() -> None:
     parser.add_argument("--app", default=str(APPLE / "build" / "DerivedData" / "Build" / "Products" / "Debug" / "Ganymede.app"))
     args = parser.parse_args()
     if not os.access(args.cli, os.X_OK):
-        fail(f"no ganymede command at {args.cli}: run apple/scripts/bootstrap.sh")
+        fail(f"no ganymede command at {args.cli}: run apps/apple/scripts/bootstrap.sh")
     args.cli = str(pathlib.Path(args.cli).resolve())
     with tempfile.TemporaryDirectory(prefix="check-mcp-cli-") as temp:
         root = pathlib.Path(temp)

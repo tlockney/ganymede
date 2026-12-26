@@ -23,7 +23,7 @@ enum MenuBarIconRenderer {
     /// `GanymedeMenuBar.app`'s catalog; after Sparkle replaced the bundle on
     /// disk that failed with "unable to find a bundle" about every 16 s. The
     /// fix removes the per-redraw lookups whatever the exact CoreUI path.
-    /// `apple/scripts/check-menubar-bundle-swap.sh` (apple-ui-tests.yml) proves it by
+    /// `apps/apple/scripts/check-menubar-bundle-swap.sh` (apple-ui-tests.yml) proves it by
     /// swapping the bundle under a running helper. The cache is filled by the
     /// first `image(for:)` call, at launch, and the handlers only read it.
     @MainActor private static var glyphCache: [String: NSImage]?

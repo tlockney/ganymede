@@ -11,8 +11,8 @@ the [Roadmap](roadmap.md).
 
 ## What was built
 
-- **The app.** One SwiftUI app for the Mac, iPad and iPhone, in ganymede-ui's
-  [`apple/`](https://github.com/tlockney/ganymede-ui/tree/main/apple),
+- **The app.** One SwiftUI app for the Mac, iPad and iPhone, in
+  [`apps/apple/`](https://github.com/tlockney/ganymede/tree/main/apps/apple) (ganymede-ui's `apple/` until the repositories merged),
   runs Ganymede in its own process through `ganymede-ffi` and shows
   ganymede-ui in a web view. The plan had the web view reach the core
   through a message bridge with no HTTP; running the ordinary server on
@@ -43,7 +43,7 @@ the [Roadmap](roadmap.md).
   edits on both sides are merged cell by cell
   ([Live editing and document rooms](rooms.md)).
 - **Distribution.** The Mac app is signed and notarized in each
-  ganymede-ui release, and the iPad and iPhone app goes to TestFlight.
+  release (ganymede-ui's through 0.23, Ganymede's from 0.24), and the iPad and iPhone app goes to TestFlight.
 
 ![Where each piece runs in four setups: on a workstation, the frontend, ganymede serve and each kernel are separate processes; in the Mac app, ganymede-ui and Ganymede run inside the app and kernels are the Mac's processes; in the iPad app everything runs inside the app, including the kernel; in a browser with no server, the UI, kernels and IndexedDB storage all stay in one tab.](images/architecture/where-kernels-run.svg)
 

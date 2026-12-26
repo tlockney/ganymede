@@ -1,10 +1,10 @@
 # Ganymede's app
 
-[ganymede-ui](https://github.com/tlockney/ganymede-ui) is Ganymede's own
+[The app](https://github.com/tlockney/ganymede/tree/main/apps) is Ganymede's own
 notebook app: JupyterLab's notebook in a smaller, Mac-style window. It is
 a client of the same API as JupyterLab and VS Code, so it runs against
 Ganymede, against `jupyter_server`, or with no server at all. It is early
-software; its [issues](https://github.com/tlockney/ganymede-ui/issues)
+software; its [issues](https://github.com/tlockney/ganymede/issues)
 list what doesn't work yet.
 
 There are three ways to run it, and they differ in where notebooks live
@@ -46,20 +46,15 @@ download from ganymede-ui's releases, later ones from Ganymede's.
 `GANYMEDE_UI_URL` points at a mirror laid out as
 `<url>/v<version>/<file>`; with it, a build of `main` needs `--version`.
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release, whose default is ganymede-ui 0.22.0, pinned in the
-> binary, from ganymede-ui's releases.
-
 ## The Mac, iPad and iPhone app
 
 The app runs Ganymede inside its own process and shows ganymede-ui in a
 web view, so there is nothing else to install or start. It is built from
-ganymede-ui's [`apple/`](https://github.com/tlockney/ganymede-ui/tree/main/apple)
+the [`apps/apple/`](https://github.com/tlockney/ganymede/tree/main/apps/apple)
 folder and isn't in the App Store:
 
 - **Mac** (macOS 26 or later, Apple silicon). Each
-  [ganymede-ui release](https://github.com/tlockney/ganymede-ui/releases/latest)
+  [Ganymede release](https://github.com/tlockney/ganymede/releases/latest)
   attaches `Ganymede-macOS-<version>.zip`, an app signed with a
   Developer ID and notarized. Unzip it and move `Ganymede.app` to
   Applications. The app checks GitHub for updates every hour; Settings ›
@@ -68,14 +63,8 @@ folder and isn't in the App Store:
 - **iPad and iPhone** (iPadOS and iOS 26 or later). Each release goes to
   TestFlight for a small group of internal testers; it isn't open to
   others yet. Otherwise build it from source with Xcode; the
-  [`apple/` README](https://github.com/tlockney/ganymede-ui/tree/main/apple#build)
+  [`apps/apple/` README](https://github.com/tlockney/ganymede/tree/main/apps/apple#build)
   has the steps.
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release. From the first release built from this repository, the Mac zip is
-> attached to Ganymede's own [latest release](https://github.com/tlockney/ganymede/releases/latest),
-> not ganymede-ui's, and the app checks that release's feed.
 
 ![The Ganymede Mac app in light mode: a warm cream sidebar with Files, Find, Running, Recents, Journals, and Reference tabs, a toolbar with the notebook title, TypeScript kernel button, Notebook and Journal switch, and orange Run capsule, a custom tab strip, a bottom status bar, and the Fremont Bridge bike-commute journal open.](images/apps/mac-light.png)
 
@@ -170,7 +159,13 @@ Python one.
   **Run** pill (switching to a compact section bar in Journal mode); and
   an Outline sheet with **Run all ▾**, progress summary, section status
   dots and `+ Code` / `+ Text` buttons. A Help › API Reference row on its
-  first screen opens the bundled cell API reference.
+  first screen opens the bundled cell API reference. While a cell is edited
+  with the on-screen keyboard, the strip and bars make room for code, and
+  going to another cell selects it without opening the keyboard.
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release.
 
 The Reference tab on the Mac and iPad is an index of that bundled API
 reference. Its pages open in a main-view tab.

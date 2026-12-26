@@ -9,14 +9,16 @@ user guide, which goes on in the pages listed below;
 ## Install
 
 - **Mac** (macOS 26 or later, Apple silicon): each
-  [release](https://github.com/tlockney/ganymede-ui/releases) since 0.3.0
+  [Ganymede release](https://github.com/tlockney/ganymede/releases) from
+  0.24.0 on (0.3.0 to 0.23, each
+  [ganymede-ui release](https://github.com/tlockney/ganymede-ui/releases))
   attaches `Ganymede-macOS-<version>.zip`, an app signed with a
   Developer ID and notarized. Unzip it, move `Ganymede.app` to
   Applications, and open it.
 - **iPad and iPhone** (iOS 26 or later): on TestFlight, for the team's
   internal testers only. Members of the internal testing group install it
   with the TestFlight app. A TestFlight build expires after 90 days; the
-  next upload replaces it.
+  next upload replaces it. A build can also go there between releases.
 
 On first launch the app asks once whether to send crash reports
 (see [Crash reports](#crash-reports)).

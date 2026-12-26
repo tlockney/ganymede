@@ -23,6 +23,120 @@ final class PageModelTests: XCTestCase {
         XCTAssertTrue(page.ready)
     }
 
+    // MARK: A notebook held until shown (#1225)
+
+    private var openScript: String { PageCommand.script("open", arg: "a.ipynb") }
+
+    private var showingNotebook: PageState {
+        var state = connected
+        state.path = "a.ipynb"
+        state.notebookOpen = true
+        return state
+    }
+
+    /// A page that records what it is sent.
+    private func recordingPage() -> (PageModel, () -> [String]) {
+        final class Sent { var scripts: [String] = [] }
+        let sent = Sent()
+        let page = PageModel()
+        page.scriptRunner = { sent.scripts.append($0) }
+        return (page, { sent.scripts.filter { $0 == PageCommand.script("open", arg: "a.ipynb") } })
+    }
+
+    func testAHeldNotebookIsOpenedOnceWhenThePageConnects() {
+        let (page, opens) = recordingPage()
+        page.openUntilShown("a.ipynb")
+        XCTAssertEqual(page.askedOpen, "a.ipynb")
+        // A first start that failed: the next one's page takes it.
+        page.reset(forStart: 0)
+        XCTAssertEqual(opens(), [])
+        page.update(connected)
+        XCTAssertEqual(opens(), [openScript])
+    }
+
+    func testAHeldNotebookIsAskedForAgainUntilItShows() {
+        let (page, opens) = recordingPage()
+        page.openUntilShown("a.ipynb")
+        page.update(connected)
+        page.webContentProcessDidTerminate()
+        page.update(connected)
+        XCTAssertEqual(opens(), [openScript, openScript])
+        page.update(showingNotebook)
+        XCTAssertNil(page.heldOpen)
+        page.webContentProcessDidTerminate()
+        page.update(connected)
+        XCTAssertEqual(opens(), [openScript, openScript])
+    }
+
+    func testAnotherOpenTakesAHeldNotebooksPlace() {
+        let (page, opens) = recordingPage()
+        page.openUntilShown("a.ipynb")
+        page.run("open", arg: "b.ipynb")
+        XCTAssertNil(page.heldOpen)
+        XCTAssertEqual(page.askedOpen, "b.ipynb")
+        page.update(connected)
+        page.webContentProcessDidTerminate()
+        page.update(connected)
+        XCTAssertEqual(opens().count, 1)
+    }
+
+    func testANewNotebookOrConsoleTakesAHeldNotebooksPlace() {
+        for command in ["new-notebook", "open-console", "new-duckdb-console"] {
+            let (page, opens) = recordingPage()
+            page.openUntilShown("a.ipynb")
+            page.run(command, arg: "Ganymede")
+            XCTAssertNil(page.heldOpen, command)
+            XCTAssertNil(page.askedOpen, command)
+            page.update(connected)
+            page.webContentProcessDidTerminate()
+            page.update(connected)
+            XCTAssertEqual(opens().count, 1, command)
+        }
+    }
+
+    func testAHeldNotebookIsNotThePersonsCommand() {
+        let page = PageModel()
+        page.openUntilShown("a.ipynb")
+        XCTAssertFalse(page.usedByPerson)
+        page.run("open", arg: "b.ipynb")
+        XCTAssertTrue(page.usedByPerson)
+    }
+
+    func testAnOldServersPageDoesNotEndTheHold() {
+        let (page, opens) = recordingPage()
+        page.openUntilShown("a.ipynb")
+        page.reset(forStart: 1)
+        page.update(showingNotebook)
+        XCTAssertEqual(page.heldOpen, "a.ipynb")
+        XCTAssertEqual(opens(), [])
+    }
+
+    func testAShownDataFileEndsTheHold() {
+        let page = PageModel()
+        page.openUntilShown("t.csv")
+        var state = connected
+        state.path = "t.csv"
+        page.update(state)
+        XCTAssertNil(page.heldOpen)
+    }
+
+    func testACancelledHeldNotebookIsNotSent() {
+        let (page, opens) = recordingPage()
+        page.openUntilShown("a.ipynb")
+        page.cancelHeldOpen()
+        page.update(connected)
+        XCTAssertEqual(opens(), [])
+    }
+
+    func testAForgottenPageHasNothingAsked() {
+        let page = PageModel()
+        page.openUntilShown("a.ipynb")
+        page.forgetPage()
+        XCTAssertNil(page.askedOpen)
+        XCTAssertNil(page.heldOpen)
+        XCTAssertEqual(page.pendingCount, 0)
+    }
+
     // MARK: Server stopped (#1464)
 
     private func stoppedState(_ stopped: Bool?) -> PageState {
@@ -116,6 +230,215 @@ final class PageModelTests: XCTestCase {
         }
     }
 
+    // MARK: The on-screen keyboard (ganymede#1241)
+
+    private var editing: PageState {
+        var state = connected
+        state.path = "Io.ipynb"
+        state.editingCell = true
+        return state
+    }
+
+    private func keyboard(_ arg: String) -> String { PageCommand.script("on-screen-keyboard", arg: arg) }
+
+    /// A page as the iPhone's is, whose scripts are collected.
+    private func phonePage() -> (page: PageModel, sent: Sent) {
+        let page = PageModel()
+        let sent = Sent()
+        page.followsOnScreenKeyboard = true
+        page.scriptRunner = { sent.scripts.append($0) }
+        return (page, sent)
+    }
+
+    func testAReadyPageIsToldWhetherTheKeyboardIsUpOnChangeOnly() {
+        let (page, sent) = phonePage()
+        page.update(connected)
+        sent.scripts = []
+        page.keyboardOverlapChanged(346)
+        page.keyboardOverlapChanged(300)
+        page.keyboardOverlapChanged(55)
+        XCTAssertEqual(sent.scripts, [keyboard("on"), keyboard("off")])
+    }
+
+    func testAPageThatBecomesReadyIsToldTheKeyboardIsUp() {
+        let (page, sent) = phonePage()
+        page.keyboardOverlapChanged(346)
+        XCTAssertTrue(page.pendingCommands.isEmpty)
+        page.webView = sent.web
+        page.update(connected)
+        XCTAssertEqual(sent.scripts.filter { $0.contains("on-screen-keyboard") }, [keyboard("on")])
+        // And again when it is loaded again.
+        sent.scripts = []
+        page.committed(nil)
+        page.update(connected)
+        XCTAssertEqual(sent.scripts.filter { $0.contains("on-screen-keyboard") }, [keyboard("on")])
+    }
+
+    func testAPageThatBecomesReadyIsToldOffBeforeAnyKeyboard() {
+        let (page, sent) = phonePage()
+        page.update(connected)
+        XCTAssertEqual(sent.scripts.filter { $0.contains("on-screen-keyboard") }, [keyboard("off")])
+        XCTAssertNil(page.onScreenKeyboard, "none seen")
+        XCTAssertFalse(page.usedByPerson, "the app's own command")
+        page.keyboardOverlapChanged(346)
+        XCTAssertFalse(page.usedByPerson)
+    }
+
+    func testAPageThatDoesNotFollowTheKeyboardIsToldNothingWhenReady() {
+        let (page, sent) = phonePage()
+        page.followsOnScreenKeyboard = false
+        page.update(connected)
+        XCTAssertFalse(sent.scripts.contains { $0.contains("on-screen-keyboard") })
+    }
+
+    func testTheBarsGoWhileACellIsEditedUnderTheKeyboard() {
+        let (page, _) = phonePage()
+        page.update(editing)
+        XCTAssertTrue(page.showsPhoneBars, "no keyboard yet")
+        page.keyboardOverlapChanged(346)
+        XCTAssertFalse(page.showsPhoneBars)
+        var other = editing
+        other.editingCell = false
+        page.update(other)
+        XCTAssertTrue(page.showsPhoneBars, "the keyboard is another field's")
+        page.update(editing)
+        page.keyboardOverlapChanged(0)
+        XCTAssertTrue(page.showsPhoneBars)
+    }
+
+    func testAPageThatDoesNotFollowTheKeyboardIsUnaffected() {
+        let (page, sent) = phonePage()
+        page.followsOnScreenKeyboard = false
+        page.update(editing)
+        sent.scripts = []
+        page.keyboardOverlapChanged(346)
+        XCTAssertNil(page.onScreenKeyboard)
+        XCTAssertTrue(page.showsPhoneBars)
+        XCTAssertTrue(sent.scripts.isEmpty)
+    }
+
+    #if os(iOS)
+    func testTheWebViewsFormBarGoesWithTheBars() {
+        let (page, _) = phonePage()
+        let web = PageWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        page.webView = web
+        page.update(editing)
+        XCTAssertFalse(web.hidesFormBar, "a hardware keyboard keeps its bar")
+        page.keyboardOverlapChanged(346)
+        XCTAssertTrue(web.hidesFormBar)
+        XCTAssertNil(web.inputAccessoryView)
+        // Editing ends with the keyboard still up: the form bar is back.
+        var done = editing
+        done.editingCell = false
+        page.update(done)
+        XCTAssertFalse(web.hidesFormBar)
+        page.update(editing)
+        XCTAssertTrue(web.hidesFormBar)
+        // A web view assigned while the bar is hidden starts without it.
+        let next = PageWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        page.webView = next
+        XCTAssertTrue(next.hidesFormBar)
+        // The keyboard going, as in a rotation, brings back the app's bars
+        // only; the form bar waits for the editing to end.
+        NotificationCenter.default.post(name: UIResponder.keyboardWillHideNotification, object: nil)
+        let deadline = Date().addingTimeInterval(2)
+        while page.onScreenKeyboard != false, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        XCTAssertEqual(page.onScreenKeyboard, false)
+        XCTAssertTrue(page.showsPhoneBars)
+        XCTAssertTrue(next.hidesFormBar)
+        page.keyboardOverlapChanged(346)
+        XCTAssertTrue(next.hidesFormBar)
+        page.keyboardOverlapChanged(0)
+        page.update(done)
+        XCTAssertFalse(next.hidesFormBar)
+        withExtendedLifetime((web, next)) {}
+    }
+
+    /// WebKit's content view turns down actions it doesn't know, so an action
+    /// sent to the first responder ends up at the web view. The form bar has
+    /// to be reloaded on the view that has the keyboard (ganymede#1241).
+    func testTheFormBarIsReloadedOnTheViewWithTheKeyboard() {
+        final class Content: UIView {
+            var reloads = 0
+            override var canBecomeFirstResponder: Bool { true }
+            override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool { false }
+            override func reloadInputViews() {
+                reloads += 1
+                super.reloadInputViews()
+            }
+        }
+        let window = UIWindow(frame: UIScreen.main.bounds)
+        let web = PageWebView(frame: window.bounds, configuration: WKWebViewConfiguration())
+        let content = Content()
+        web.scrollView.addSubview(content)
+        window.addSubview(web)
+        window.isHidden = false
+        XCTAssertNil(PageWebView.firstResponderView(in: web))
+        XCTAssertTrue(content.becomeFirstResponder())
+        XCTAssertTrue(PageWebView.firstResponderView(in: web) === content)
+        let before = content.reloads
+        web.hidesFormBar = true
+        XCTAssertEqual(content.reloads, before + 1)
+        content.resignFirstResponder()
+        window.isHidden = true
+    }
+
+    /// Reloading the form bar posts keyboard notifications before it
+    /// returns, some with the bar's frame alone. They must not turn the bar
+    /// back, which would reload it again without end (ganymede#1241).
+    func testFramesPostedWhileTheFormBarReloadsAreIgnored() {
+        final class Content: UIView {
+            var onReload: (() -> Void)?
+            var reloads = 0
+            override var canBecomeFirstResponder: Bool { true }
+            override func reloadInputViews() {
+                reloads += 1
+                super.reloadInputViews()
+                if reloads < 20 { onReload?() }
+            }
+        }
+        let (page, _) = phonePage()
+        let window = UIWindow(frame: UIScreen.main.bounds)
+        let web = PageWebView(frame: window.bounds, configuration: WKWebViewConfiguration())
+        let content = Content()
+        web.scrollView.addSubview(content)
+        window.addSubview(web)
+        window.isHidden = false
+        page.webView = web
+        page.update(editing)
+        XCTAssertTrue(content.becomeFirstResponder())
+        content.reloads = 0
+        content.onReload = { page.keyboardOverlapChanged(68) }
+        page.keyboardOverlapChanged(346)
+        XCTAssertEqual(content.reloads, 1)
+        XCTAssertTrue(web.hidesFormBar)
+        XCTAssertEqual(page.onScreenKeyboard, true)
+        content.onReload = nil
+        content.resignFirstResponder()
+        window.isHidden = true
+    }
+
+    /// The notification's frame is the screen's; the web view's window says
+    /// how much of itself that covers.
+    func testTheKeyboardsNotificationIsMeasuredAgainstTheWebViewsWindow() {
+        let (page, _) = phonePage()
+        let window = UIWindow(frame: UIScreen.main.bounds)
+        let web = PageWebView(frame: window.bounds, configuration: WKWebViewConfiguration())
+        window.addSubview(web)
+        page.webView = web
+        let frame = CGRect(x: 0, y: window.frame.maxY - 346, width: window.frame.width, height: 346)
+        NotificationCenter.default.post(
+            name: UIResponder.keyboardWillShowNotification, object: nil,
+            userInfo: [UIResponder.keyboardFrameEndUserInfoKey: frame])
+        let deadline = Date().addingTimeInterval(2)
+        while page.onScreenKeyboard == nil, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertEqual(page.onScreenKeyboard, true)
+        withExtendedLifetime(window) {}
+    }
+    #endif
+
     // MARK: Window activity (#1391)
 
     private func off() -> String { PageCommand.script("window-active", arg: "off") }
@@ -161,6 +484,23 @@ final class PageModelTests: XCTestCase {
     func testAPageIsToldItsWindowsActivityWhenItConnects() {
         XCTAssertEqual(readyPage(active: true).sent.activity, [on()])
         XCTAssertEqual(readyPage(active: false).sent.activity, [off()])
+    }
+
+    /// The sidebar's renames and trashes reach this device's and this Mac's
+    /// own server's pages, whose paths are this Mac's files (#1226).
+    func testAMovedFileIsToldToALocalPageAlone() {
+        let at = Date(timeIntervalSince1970: 5)
+        let renamed = PageCommand.script("file-moved", arg: PageState.fileMoved(from: "a", to: "b", at: at))
+        let trashed = PageCommand.script("file-moved", arg: PageState.fileMoved(from: "a", to: nil, at: at))
+        for place in [Place.thisDevice, .thisMac("this-mac")] {
+            let page = PageModel()
+            page.fileMoved(from: "a", to: "b", in: place, at: at)
+            page.fileMoved(from: "a", to: nil, in: place, at: at)
+            XCTAssertEqual(page.pendingCommands, [renamed, trashed])
+        }
+        let machine = PageModel()
+        machine.fileMoved(from: "a", to: "b", in: .machine("mini"))
+        XCTAssertEqual(machine.pendingCommands, [])
     }
 
     func testAPageNotYetReadyHasTheCommandQueued() {

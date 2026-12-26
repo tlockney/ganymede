@@ -396,7 +396,11 @@ fn choose_install(
 fn install(root: &Path, version: Option<&str>, force: bool) -> Result<PathBuf> {
     let (version, known) = choose_install(
         version,
-        RELEASE_SHA256,
+        // release.yml greps the binary for the hash. Read it through
+        // black_box so it stays one contiguous string: copied straight into
+        // a String, a constant can be compiled into immediate stores (it
+        // was, on x86_64 Linux).
+        std::hint::black_box(RELEASE_SHA256),
         env!("CARGO_PKG_VERSION"),
         || {
             if std::env::var_os("GANYMEDE_UI_URL").is_some_and(|u| !u.is_empty()) {

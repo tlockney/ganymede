@@ -663,8 +663,8 @@ final class APIReferenceTests: XCTestCase {
         XCTAssertEqual(reported.count, 2)
     }
 
-    /// A view that doesn't record locations (the dedicated window, iPhone, a
-    /// second iPad scene) keeps asking for its fixed URL: browsing must not
+    /// A view that doesn't record locations (the dedicated window, iPhone,
+    /// `APIReferenceSheet`) keeps asking for its fixed URL: browsing must not
     /// move `loadedURL`, or the next re-render would reload the start page
     /// (#1180).
     @MainActor
@@ -1543,7 +1543,7 @@ final class APIReferenceTests: XCTestCase {
             .deletingLastPathComponent() // apple
             .appendingPathComponent("build/web", isDirectory: true)
         guard APIReferenceResources.isAvailable(in: buildWeb) else {
-            throw XCTSkip("apple/build/web/reference.html not built yet")
+            throw XCTSkip("apps/apple/build/web/reference.html not built yet")
         }
 
         let suiteName = "ganymede.api-ref-test.\(UUID().uuidString)"

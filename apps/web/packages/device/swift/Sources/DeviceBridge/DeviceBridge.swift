@@ -763,6 +763,11 @@ public final class DeviceBridge: NSObject, WKScriptMessageHandlerWithReply {
     /// `denied`. `capability`, when given, is what the ledger keys this
     /// call by instead of `namespace`. Nothing happens for a call
     /// cancelled meanwhile.
+    // Not inlined: the optimizer of Swift 6.4.4 (Xcode 27.3) crashes on
+    // `respondLater` with this in it (#1288). `checkLedger` marked the same
+    // way brings the crash back, so after a change here make a Release build
+    // with that Xcode.
+    @inline(never)
     private func authorize(
         _ method: String, _ namespace: String?, capability: String? = nil, call token: PendingCall, owner: Int,
         then proceed: @escaping @MainActor () -> Void

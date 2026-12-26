@@ -80,7 +80,12 @@ export interface LocalRecoveryStore {
   save(input: SaveLocalRecoveryInput): Promise<SaveLocalRecoveryResult>;
   remove(scope: string, path: string): Promise<void>;
   removeUnder(scope: string, path: string): Promise<void>;
-  moveUnder(scope: string, from: string, to: string): Promise<void>;
+  /**
+   * Moves the snapshots at or inside `from` to the same places under `to`.
+   * With `keptSince` (ms), one updated after it stays where it is: it is of
+   * another file that has taken the old path since.
+   */
+  moveUnder(scope: string, from: string, to: string, keptSince?: number): Promise<void>;
   listAll(): Promise<StoredLocalRecoveryRecord[]>;
   clearAll(): Promise<void>;
 }
@@ -356,11 +361,15 @@ export function createMemoryLocalRecoveryStore(
       });
     },
 
-    moveUnder(scope, from, to) {
+    moveUnder(scope, from, to, keptSince) {
       return enqueue(() => {
         const moved: StoredLocalRecoveryRecord[] = [];
         for (const [k, record] of records) {
-          if (record.scope === scope && within(record.path, from)) {
+          if (
+            record.scope === scope &&
+            within(record.path, from) &&
+            !(keptSince !== undefined && record.updatedAtMs > keptSince)
+          ) {
             records.delete(k);
             const nextPath = to + record.path.slice(from.length);
             moved.push({
@@ -622,7 +631,7 @@ export function createIndexedDbLocalRecoveryStore(
       });
     },
 
-    moveUnder(scope, from, to) {
+    moveUnder(scope, from, to, keptSince) {
       return enqueue(async () => {
         const db = cachedDb ?? (await openDb());
         if (!db) return;
@@ -634,7 +643,12 @@ export function createIndexedDbLocalRecoveryStore(
           const moved: StoredLocalRecoveryRecord[] = [];
           for (const item of rawAll) {
             const parsed = parseStoredRecord(item);
-            if (parsed && parsed.scope === scope && within(parsed.path, from)) {
+            if (
+              parsed &&
+              parsed.scope === scope &&
+              within(parsed.path, from) &&
+              !(keptSince !== undefined && parsed.updatedAtMs > keptSince)
+            ) {
               store.delete(parsed.key);
               const nextPath = to + parsed.path.slice(from.length);
               moved.push({

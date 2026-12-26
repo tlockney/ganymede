@@ -108,6 +108,8 @@ final class MacMachineDeviceAndTerminalUITests: MacMachineUITestCase {
             deviceCell("CLIPB", "clipboard.readText"),
             deviceCell("CLIPC", "clipboard.readText"),
         ])
+        let saved = savePasteboard()
+        defer { restorePasteboard(saved) }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(clip, forType: .string)
 
@@ -156,6 +158,8 @@ final class MacMachineDeviceAndTerminalUITests: MacMachineUITestCase {
     func testThisMacsOwnNotebookReadsTheClipboardWithoutAsking() throws {
         let clip = "local-\(UUID().uuidString.prefix(8))"
         try putNotebook("local-clip.ipynb", cells: [warmUpCell, deviceCell("LOCAL", "clipboard.readText")])
+        let saved = savePasteboard()
+        defer { restorePasteboard(saved) }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(clip, forType: .string)
 

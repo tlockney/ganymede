@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Prepare a release of everything in this repository, under one version:
 # bump the workspace version and the web app's (apps/web/package.json and
-# its lockfile), regenerate CHANGELOG.md from the merged pull requests and
-# add the apps' section to apps/web/CHANGELOG.md (scripts/release-apps.sh),
+# its lockfile), add a section of the merged pull requests to CHANGELOG.md
+# and the apps' to apps/web/CHANGELOG.md (scripts/release-apps.sh),
 # move the cdp-kernel pin to its latest release (scripts/release-pins.sh),
 # and commit "Release X.Y.Z" on a release/vX.Y.Z branch. With --execute it
 # pushes the branch and, with gh, opens an issue and a PR for it. Merging
@@ -20,7 +20,9 @@
 # The level is patch, minor, major, or an explicit version (0.2.0-rc.1).
 # Needs cargo-release and git-cliff (cargo install --locked cargo-release
 # git-cliff), node and npm, curl and jq.
-set -euo pipefail
+set -Eeuo pipefail
+# A failing command stops the script; say which, since many run --quiet.
+trap 'echo "error: line $LINENO: $BASH_COMMAND failed" >&2' ERR
 
 if [[ $# -lt 1 || "$1" == -h || "$1" == --help ]]; then
   sed -n '2,22s/^# \{0,1\}//p' "$0"
@@ -50,14 +52,16 @@ done
 # Bumps and commits on an up-to-date main, then moves the commit to
 # release/vX.Y.Z. A dry run stops after the preview.
 prepare() {
-  # git-cliff rebuilds CHANGELOG.md from history. A shallow clone can't
-  # reach older releases' merges, and their entries would drop out
-  # (ganymede-ui#179).
+  # git-cliff takes the new CHANGELOG.md section from the merges since the
+  # last release's tag. A shallow clone may not reach that tag or all of
+  # those merges, and the section would be wrong (ganymede-ui#179).
   if [[ "$(git rev-parse --is-shallow-repository)" == true ]]; then
     echo "Shallow clone: fetching the full history for the changelog" >&2
-    git fetch --quiet --unshallow --tags origin main
+    git fetch --quiet --unshallow --tags --force origin main
   fi
-  git fetch --quiet --tags origin main
+  # --force: the rolling `main-build` tag moves with every main build, and
+  # a plain fetch refuses to update a local copy of it (exits 1).
+  git fetch --quiet --tags --force origin main
   if [[ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]]; then
     echo "error: release from an up-to-date main (HEAD is not origin/main)" >&2
     exit 1

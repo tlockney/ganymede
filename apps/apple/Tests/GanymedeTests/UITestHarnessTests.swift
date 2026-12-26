@@ -20,9 +20,11 @@ final class UITestHarnessTests: XCTestCase {
                 "--uitest-open", "fremont/bridge.ipynb",
                 "--uitest-window-size", "1280x820",
                 "--uitest-keep-state",
+                "--uitest-reopen-off",
                 "--uitest-examples",
                 "--uitest-max-live-webviews", "1",
                 "--uitest-mute-this-device", "Lab",
+                "--uitest-kernel-log", "/tmp/kernel-log.txt",
             ],
             temporaryDirectory: tmp,
             processIdentifier: 42
@@ -39,9 +41,11 @@ final class UITestHarnessTests: XCTestCase {
         XCTAssertEqual(parsed?.openPath, "fremont/bridge.ipynb")
         XCTAssertEqual(parsed?.windowSize, CGSize(width: 1280, height: 820))
         XCTAssertEqual(parsed?.keepState, true)
+        XCTAssertEqual(parsed?.reopenOff, true)
         XCTAssertEqual(parsed?.includeExamples, true)
         XCTAssertEqual(parsed?.maxLiveWebViews, 1)
         XCTAssertEqual(parsed?.muteThisDevice, "Lab")
+        XCTAssertEqual(parsed?.kernelLog?.path, "/tmp/kernel-log.txt")
         XCTAssertTrue(parsed?.suiteName.hasPrefix("com.ganymede-server.Ganymede.uitesting.") ?? false)
         XCTAssertTrue(parsed?.stateDirectory.path.hasPrefix(tmp.path) ?? false)
     }
@@ -65,11 +69,20 @@ final class UITestHarnessTests: XCTestCase {
         XCTAssertNil(config?.appearance)
         XCTAssertNil(config?.windowSize)
         XCTAssertEqual(config?.keepState, false)
+        XCTAssertEqual(config?.reopenOff, false)
         XCTAssertEqual(config?.includeExamples, false)
         XCTAssertNil(config?.maxLiveWebViews)
         XCTAssertNil(config?.muteThisDevice)
+        XCTAssertNil(config?.kernelLog)
         XCTAssertEqual(config?.userMenuKeys, [:])
         XCTAssertEqual(config?.withholdsFocusedMenuValues, false)
+    }
+
+    /// `--uitest-drop-scene-tabs` makes the iPad scene ignore its saved tabs (#1225).
+    func testParseDropSceneTabs() {
+        XCTAssertEqual(UITestHarness.parse(arguments: ["-UITesting"])?.dropsSceneTabs, false)
+        XCTAssertEqual(
+            UITestHarness.parse(arguments: ["-UITesting", "--uitest-drop-scene-tabs"])?.dropsSceneTabs, true)
     }
 
     /// `--uitest-no-focused-menu-values` withholds the iPad's focused menu
@@ -78,6 +91,20 @@ final class UITestHarnessTests: XCTestCase {
     func testParseWithholdsFocusedMenuValues() {
         let config = UITestHarness.parse(arguments: ["-UITesting", "--uitest-no-focused-menu-values"])
         XCTAssertEqual(config?.withholdsFocusedMenuValues, true)
+    }
+
+    /// `--uitest-late-park` takes a positive number of seconds (#1274).
+    func testParseLatePark() {
+        func latePark(_ value: String...) -> TimeInterval? {
+            UITestHarness.parse(arguments: ["-UITesting", "--uitest-late-park"] + value)?.latePark
+        }
+        XCTAssertEqual(latePark("20"), 20)
+        XCTAssertEqual(latePark("1.5"), 1.5)
+        for bad in ["0", "-1", "inf", "nan", "soon"] {
+            XCTAssertNil(latePark(bad), bad)
+        }
+        XCTAssertNil(latePark())
+        XCTAssertNil(UITestHarness.parse(arguments: ["-UITesting"])?.latePark)
     }
 
     /// `--uitest-menu-keys` seeds the keys of the app's commands (#1169).

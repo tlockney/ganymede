@@ -55,7 +55,10 @@ final class MacSettingsAndExportUITests: MacMachineUITestCase {
         let save = app.windows.buttons["Save"].firstMatch
         XCTAssertTrue(save.waitForExistence(timeout: 15), "A save panel opens")
         XCTAssertTrue(waitUntil(timeout: 5) {
-            self.app.textFields.allElementsBoundByIndex.contains { ($0.value as? String) == stem }
+            // The panel's own fields: a sheet's, or else its window's.
+            let holders = self.app.sheets.allElementsBoundByIndex + self.app.windows.allElementsBoundByIndex
+            guard let panel = holders.first(where: { $0.buttons["Save"].exists }) else { return false }
+            return panel.textFields.allElementsBoundByIndex.contains { ($0.value as? String) == stem }
         }, "Its name is \(stem)")
         app.windows.buttons["Cancel"].firstMatch.click()
         XCTAssertTrue(waitUntil(timeout: 10) { !save.exists }, "Cancel closes it")

@@ -98,6 +98,16 @@ share (Settings, Shortcuts, links, files), and Tailscale SSH.
   points wide in Split View, extra tabs fold into a **+N tabs ⌄** menu right
   beside the active tab.
 
+- The app keeps one window's tabs, and its selected tab: those of the
+  window that last changed or came to the front. After you swipe the app
+  away, or iPadOS ends it, a window opens with them. A second window
+  doesn't repeat them. Tabs of a removed folder or machine are left out.
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release. There, iPadOS drops the tabs when you swipe the
+  > app away.
+
 - The navigation bar matches the page surface and shows the notebook's
   display title (`metadata.title`, first level-1 heading, or file name
   without its date) beside a **kernel chip** (`dot · language · runs on`,
@@ -213,6 +223,16 @@ terminal, Settings and folder buttons. Tapping a notebook opens it, and
 tapping a folder expands or collapses it; swipe from the left edge or tap Back
 to return to the list.
 
+The app opens on the notebook that was open when you left it, or on the
+list if the list was showing. It shows the list if the notebook's file,
+folder or machine is gone. A machine that doesn't answer is waited for. A
+link, Shortcut, widget or notification that opens something comes
+first.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release. There, the app always opens on the list.
+
 - **Header:** The navigation bar shows the notebook's display title
   (`metadata.title`, else the first level-1 heading, else the file name
   without a leading date prefix), with a compact save note when edited,
@@ -252,6 +272,19 @@ to return to the list.
   orange with highlight for current, muted for not run — tap any row to
   jump to that section), and **`+ Code`** / **`+ Text`** buttons at the
   foot.
+
+- **Room for code:** While a cell is edited with the on-screen keyboard,
+  the header strip, the bottom bar and the system's arrows and checkmark
+  are hidden. The page's [key row](shortcuts.md#on-a-touch-screen) shows
+  over the keyboard, and its Hide keyboard key brings the header strip and
+  bottom bar back. With a hardware keyboard the bars stay. On the iPhone,
+  Next, Previous, the outline and go to cell select a cell without editing
+  it, so the keyboard stays down (with a hardware keyboard, Return edits
+  the cell).
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release.
 
 Terminals and text files cover the screen.
 
@@ -322,14 +355,11 @@ Terminals and text files cover the screen.
   ten seconds), the reference stays in front and the button reads "Couldn't
   insert". Insert
   is disabled when there is no such tab (the line beside the button says to
-  open a TypeScript notebook), and in a second iPad window's reference sheet,
-  which opens only from the Terminal and Editor windows, where there is no
-  notebook to insert into and the line says Insert isn't available there. On
-  the iPhone, Insert goes to the notebook the list last opened, when it is a
-  TypeScript notebook, and then shows that notebook; if that notebook can't
-  take the cell, the reference stays on screen and the button reads
-  "Couldn't insert", as on the iPad. One Undo removes an
-  inserted example. On the iPhone, the first screen's
+  open a TypeScript notebook). On the iPhone, Insert goes to the notebook the
+  list last opened, when it is a TypeScript notebook, and then shows that
+  notebook; if that notebook can't take the cell, the reference stays on
+  screen and the button reads "Couldn't insert", as on the iPad. One Undo
+  removes an inserted example. On the iPhone, the first screen's
   Help section and Settings > Help > API Reference open the reference as a
   screen from the main list: Settings closes first, the list's row pushes
   the index and Settings pushes the reference's first page, with the system

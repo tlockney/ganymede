@@ -43,9 +43,19 @@ struct PageState: Decodable, Equatable {
         /// Its name where it runs: "Python 3 · workmbp" for a remote's.
         var place: String { gateway.map { "\(displayName) · \($0)" } ?? displayName }
         /// The name in a picker: marked when the kernel offers `device`.
-        var pickerName: String { device == true ? "\(place) ◆" : place }
+        var pickerName: String { device == true ? place + Self.deviceMark : place }
         /// What a screen reader says for it.
-        var pickerLabel: String { device == true ? "\(place), offers the device API" : place }
+        var pickerLabel: String { device == true ? place + Self.deviceLabel : place }
+
+        /// What `pickerName` ends with when the kernel offers `device`, and
+        /// what `pickerLabel` says in its place.
+        static let deviceMark = " ◆"
+        static let deviceLabel = ", offers the device API"
+
+        /// The `pickerLabel` for a marked `pickerName`; nil when it has no mark.
+        static func label(forPickerName name: String) -> String? {
+            name.hasSuffix(deviceMark) ? String(name.dropLast(deviceMark.count)) + deviceLabel : nil
+        }
     }
 
     /// The remote kernels run on, from `/api/kernelspecs` (ganymede#969):
@@ -394,8 +404,12 @@ struct PageState: Decodable, Equatable {
 
     /// The `file-moved` command's argument: a file or folder the app
     /// renamed (`to`) or deleted (`to` nil) itself, for the page's Recents.
-    static func fileMoved(from: String, to: String?) -> String {
-        let move: [String: Any] = ["from": from, "to": to ?? NSNull()]
+    /// `at` is when: a page still loading hears of it late, and must leave
+    /// alone what has come to `from` since (#1226).
+    static func fileMoved(from: String, to: String?, at: Date = Date()) -> String {
+        let move: [String: Any] = [
+            "from": from, "to": to ?? NSNull(), "at": Int64(at.timeIntervalSince1970 * 1000),
+        ]
         guard let data = try? JSONSerialization.data(withJSONObject: move, options: [.sortedKeys]) else {
             return "{}"
         }
@@ -472,6 +486,11 @@ struct PageState: Decodable, Equatable {
     var accessWanted: [String]?
     /// The active cell's type: `code`, `markdown` or `raw`.
     var cellType: String?
+    /// Whether a cell's editor has the focus in edit mode and the page's key
+    /// row can show for it, not pinch zoomed (ganymede#1241), when the iPhone
+    /// hides its bars under an on-screen keyboard; absent from a page older
+    /// than that.
+    var editingCell: Bool?
     /// The 0-based active cell index in Notebook view, or the current reading
     /// cell index in Journal view (#913); absent from a page older than that.
     var activeCell: Int?

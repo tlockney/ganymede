@@ -1,7 +1,7 @@
 {
   "name": "ganymede-ui",
   "private": true,
-  "version": "0.23.0",
+  "version": "0.24.0",
   "type": "module",
   "engines": {
     "node": ">=22.12"
@@ -131,6 +131,9 @@
     "@jupyterlab/mainmenu": "4.6.6",
     "@jupyterlab/apputils": {
       "sanitize-html": "2.18.2"
+    },
+    "linkedom": {
+      "htmlparser2": "12.0.0"
     },
     "mermaid": "12.4.1",
     "workbox-build": {

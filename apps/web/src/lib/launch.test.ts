@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { clean, hasDotSegment, readLaunch, titleFor, withDir, withOpen } from './launch';
+import {
+  clean,
+  hasDotSegment,
+  readLaunch,
+  titleFor,
+  withDir,
+  withOpen,
+  launchMove,
+} from './launch';
 
 describe('readLaunch', () => {
   it('opens nothing by default, at the root', () => {
@@ -117,5 +125,35 @@ describe('paths that climb out (#740)', () => {
 
   it('are not read from open= or dir=', () => {
     expect(readLaunch('?open=../../a.ipynb&dir=../x')).toEqual({ dir: '' });
+  });
+});
+
+describe('launchMove (#1224)', () => {
+  const moved = { from: '/old/a.ipynb', to: '/b/a.ipynb' };
+
+  it('is the old path when `to` is the notebook that opens', () => {
+    expect(launchMove(moved, 'b/a.ipynb')).toEqual({ from: 'old/a.ipynb' });
+  });
+
+  it('has the time the app gave (#1232)', () => {
+    expect(launchMove({ ...moved, at: 1_766_000_000_125 }, 'b/a.ipynb')).toEqual({
+      from: 'old/a.ipynb',
+      at: 1_766_000_000_125,
+    });
+  });
+
+  it.each([undefined, null, '1766000000125', NaN, Infinity])('has no time for at %s', at => {
+    expect(launchMove({ ...moved, at }, 'b/a.ipynb')).toStrictEqual({ from: 'old/a.ipynb' });
+  });
+
+  it.each([
+    ['another notebook opens', moved, 'b/c.ipynb'],
+    ['nothing opens', moved, undefined],
+    ['nothing moved', undefined, 'b/a.ipynb'],
+    ['the paths are the same', { from: 'a.ipynb', to: 'a.ipynb' }, 'a.ipynb'],
+    ['a path climbs out', { from: '../a.ipynb', to: 'b.ipynb' }, 'b.ipynb'],
+    ['it is no move', { from: 1, to: 'b.ipynb' }, 'b.ipynb'],
+  ])('is nothing when %s', (_, global, open) => {
+    expect(launchMove(global, open)).toBeUndefined();
   });
 });

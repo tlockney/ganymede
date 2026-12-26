@@ -52,6 +52,7 @@ final class PageModel {
             // starts, say), it starts with the tab's (#1347).
             (webView as? PageWebView)?.isSelectedTab = tabSelected
             #endif
+            applyFormBar()
             watchWindowActivity()
             flush()
         }
@@ -95,8 +96,63 @@ final class PageModel {
     /// replace it to see what is sent.
     @ObservationIgnored var scriptRunner: (@MainActor (String) -> Void)?
 
-    /// The observers that tell the page when its window's activity changes.
+    /// The observers that tell the page when its window's activity changes,
+    /// and, on the iPhone, when the on-screen keyboard comes and goes.
     @ObservationIgnored private var activityObservers: [NSObjectProtocol] = []
+
+    /// Whether this page follows the on-screen keyboard: the iPhone's, which
+    /// hides its bars under it (ganymede#1241). Tests set it.
+    #if os(iOS)
+    @ObservationIgnored var followsOnScreenKeyboard = UIDevice.current.userInterfaceIdiom == .phone
+    #else
+    @ObservationIgnored var followsOnScreenKeyboard = false
+    #endif
+
+    /// Whether the on-screen keyboard is up; nil until one has been seen to
+    /// come or go, and always nil where the page isn't told (the iPad, the
+    /// Mac), so the page measures for itself.
+    private(set) var onScreenKeyboard: Bool?
+
+    /// Whether the iPhone shows its header strip and bottom bar; the system's
+    /// form bar follows (`applyFormBar`).
+    var showsPhoneBars: Bool {
+        PhoneEditingChrome.showsBars(
+            keyboardUp: onScreenKeyboard == true,
+            editingCell: state.editingCell == true,
+            hasNotebook: state.hasNotebook,
+            journal: state.journal == true
+        )
+    }
+
+    /// The keyboard now covers `overlap` points of the window.
+    func keyboardOverlapChanged(_ overlap: CGFloat) {
+        guard followsOnScreenKeyboard, !changesFormBar else { return }
+        let up = PhoneEditingChrome.keyboardUp(overlap: overlap)
+        guard up != onScreenKeyboard else { return }
+        onScreenKeyboard = up
+        // Once the page is ready; until then, `update` sends it.
+        if ready { run("on-screen-keyboard", arg: up ? "on" : "off") }
+        applyFormBar()
+    }
+
+    /// Set while the form bar is reloaded: the keyboard's notifications sent
+    /// meanwhile have frames of a moment, such as the bar alone, that would
+    /// read as the keyboard going and change the bar again, without end.
+    @ObservationIgnored private var changesFormBar = false
+
+    /// The web view's system form bar goes with the app's bars, and comes
+    /// back when the cell's editing ends, not when only the keyboard goes: a
+    /// rotation takes the keyboard away and back, and a bar removed again
+    /// while it shows leaves WebKit with the frame that had the bar.
+    private func applyFormBar() {
+        #if os(iOS)
+        guard let web = webView as? PageWebView else { return }
+        if web.hidesFormBar, state.editingCell == true, onScreenKeyboard == false { return }
+        changesFormBar = true
+        defer { changesFormBar = false }
+        web.hidesFormBar = !showsPhoneBars
+        #endif
+    }
 
     /// Tells the page, once it is ready, whether it is in view; a page that
     /// has not heard falls back to its own focus.
@@ -140,8 +196,38 @@ final class PageModel {
                 }
             }
         }
+        if followsOnScreenKeyboard { watchKeyboard() }
         #endif
     }
+
+    #if os(iOS)
+    /// Follows the on-screen keyboard's end frame (ganymede#1241). Its
+    /// observers are kept, and removed, with the window activity's.
+    private func watchKeyboard() {
+        let names: [Notification.Name] = [
+            UIResponder.keyboardWillShowNotification,
+            UIResponder.keyboardWillChangeFrameNotification,
+            UIResponder.keyboardWillHideNotification,
+        ]
+        activityObservers += names.map { name in
+            let hides = name == UIResponder.keyboardWillHideNotification
+            return NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    if hides {
+                        self.keyboardOverlapChanged(0)
+                    } else if let frame, let window = self.webView?.window {
+                        // The frame is the screen's.
+                        let inWindow = window.convert(frame, from: window.screen.coordinateSpace)
+                        self.keyboardOverlapChanged(
+                            PhoneEditingChrome.overlap(keyboard: inWindow, window: window.bounds))
+                    }
+                }
+            }
+        }
+    }
+    #endif
 
     // `webView` is weak, so it going away doesn't reach its `didSet`: the
     // observers are removed here, and a page that gets another web view
@@ -174,6 +260,12 @@ final class PageModel {
     /// Commands run before then: the iPhone's list can be tapped while the
     /// page is still loading (#209).
     @ObservationIgnored private var pending: [String] = []
+    /// The notebook the page was last asked to open (`open`), which the
+    /// iPhone records before the page reports it (#1225).
+    private(set) var askedOpen: String?
+    /// A notebook asked for again each time the page connects, until it
+    /// shows one (`openUntilShown`).
+    @ObservationIgnored private(set) var heldOpen: String?
     /// How many commands wait for the page (for tests).
     var pendingCount: Int { pending.count }
     /// The queued command scripts waiting for the page (for tests).
@@ -209,6 +301,8 @@ final class PageModel {
         guard pageStart >= 0 else { return }
         let wasOpen = self.state.notebookHasOpened
         if state != self.state { self.state = state }
+        applyFormBar()
+        if pageStart >= awaitedStart, state.notebookHasOpened || state.showsData { heldOpen = nil }
         // The sidebar's caption follows the page's banner at once (#1464).
         // `true` marks the machine stopped; `false` only means "back" after
         // the page itself reported stopped, because the page reports `false`
@@ -237,10 +331,22 @@ final class PageModel {
         // `new-notebook` have no backend to act on.
         if !ready, pageStart >= awaitedStart, state.backend != nil {
             ready = true
+            // A page loaded again before it showed the held notebook.
+            if let heldOpen {
+                let script = PageCommand.script("open", arg: heldOpen)
+                if !pending.contains(script) { pending.insert(script, at: 0) }
+            }
             // A page that was loaded after its window became active, or
             // inactive, learns which (#1391).
             if webView != nil || scriptRunner != nil {
                 pending.append(PageCommand.script("window-active", arg: windowIsActive ? "on" : "off"))
+            }
+            // And whether the keyboard is up, on the iPhone (ganymede#1241):
+            // `off` when none has been seen, which also tells the page this
+            // is the iPhone app.
+            if followsOnScreenKeyboard, webView != nil || scriptRunner != nil {
+                let up = onScreenKeyboard ?? false
+                pending.append(PageCommand.script("on-screen-keyboard", arg: up ? "on" : "off"))
             }
             // A page loaded again starts without being asked.
             if let arg = memoryWatch.onReload, !pending.contains(PageCommand.script("watch-memory", arg: arg)) {
@@ -274,11 +380,65 @@ final class PageModel {
         if let arg = memoryWatch.change(watching: watching) { run("watch-memory", arg: arg) }
     }
 
+    /// Whether the person has had a command queued or run on the page
+    /// (#1224): a window that restores its tabs late then keeps this page.
+    @ObservationIgnored private(set) var usedByPerson = false
+    /// The commands the app sends on its own, or to keep the page in step
+    /// with its chrome. Every other command counts as the person's.
+    private static let appCommands: Set<String> = [
+        "window-active", "on-screen-keyboard", "watch-memory", "refresh-kernels", "inspect-variables",
+        "agent-open", "app-commands", "set-dir", "find-in-notebook", "file-moved",
+    ]
+
     /// Runs one of the page's commands (`PageCommand`), once the page is
     /// ready for them.
     func run(_ id: String, arg: String? = nil) {
+        if !Self.appCommands.contains(id) { usedByPerson = true }
+        send(id, arg: arg)
+    }
+
+    /// Queues a command without counting it as the person's: `run`'s, and
+    /// what the app asks for on its own.
+    private func send(_ id: String, arg: String?) {
+        // What else the page is asked to show takes a held notebook's place.
+        switch id {
+        case "open":
+            askedOpen = arg
+            heldOpen = nil
+        case "new-notebook", "open-console", "new-duckdb-console":
+            askedOpen = nil
+            heldOpen = nil
+        default:
+            break
+        }
         pending.append(PageCommand.script(id, arg: arg))
         flush()
+    }
+
+    /// Opens the notebook at `path`, and asks again after a restart or a
+    /// reload until the page has shown a notebook (#1225): the iPhone's
+    /// reopen at launch, which nobody would ask for a second time.
+    func openUntilShown(_ path: String) {
+        send("open", arg: path)
+        heldOpen = path
+    }
+
+    /// Something else is to be opened: the held notebook isn't, even if its
+    /// command still waits.
+    func cancelHeldOpen() {
+        guard let heldOpen else { return }
+        let script = PageCommand.script("open", arg: heldOpen)
+        pending.removeAll { $0 == script }
+        self.heldOpen = nil
+    }
+
+    /// Tells the page that the app renamed (`to`) or deleted (`to` nil) a file
+    /// or folder, so what it keeps by path, agent sessions above all, follows
+    /// (#1226). Server paths of `place`; a machine's page is not told, as its
+    /// files are not this Mac's.
+    func fileMoved(from: String, to: String?, in place: Place, at: Date = Date()) {
+        guard place.indexesLocally else { return }
+        run("file-moved", arg: PageState.fileMoved(from: from, to: to, at: at))
     }
 
     /// Runs a command that acts on the open notebook, such as the reference's
@@ -295,6 +455,7 @@ final class PageModel {
         arg: String? = nil,
         timeout: Duration = .seconds(30)
     ) async -> Bool {
+        usedByPerson = true
         if ready, state.notebookHasOpened { return await command(id, arg: arg) }
         return await withCheckedContinuation { done in
             let once = AnswerOnce(done)
@@ -315,7 +476,7 @@ final class PageModel {
     }
 
     /// Runs one of the page's commands now and answers whether it took it.
-    private func command(_ id: String, arg: String?) async -> Bool {
+    func command(_ id: String, arg: String?) async -> Bool {
         if let commandCall { return await commandCall(id, arg) }
         guard ready, let webView else { return false }
         // The completion-handler form: the async one traps on a null answer.
@@ -371,6 +532,8 @@ final class PageModel {
         agent.resetState()
         ready = false
         pending = []
+        askedOpen = nil
+        heldOpen = nil
         let waiting = awaitingNotebook
         awaitingNotebook = []
         for command in waiting { command.drop() }

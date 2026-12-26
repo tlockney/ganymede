@@ -6,12 +6,59 @@ import Foundation
 /// `@SceneStorage("window.target")` and `@SceneStorage("window.sidebar")`.
 struct RestorableTabSet: Codable, Equatable {
     enum SavedTab: Codable, Equatable {
-        case page(target: WindowTarget, sidebarRoot: String)
+        case page(target: WindowTarget, sidebarRoot: String, file: SavedFile? = nil)
         case editor(request: EditorRequest, sidebarRoot: String)
         case terminal(target: TerminalTarget, sidebarRoot: String)
         /// The bundled API reference (#1160): the page and heading it showed,
         /// and the window's sidebar root, which it keeps while selected.
         case reference(page: String?, anchor: String?, sidebarRoot: String)
+    }
+
+    /// The file on this Mac a page tab shows (#1224), so the tab follows it
+    /// when it is moved. Absent in sets saved by earlier builds, which in
+    /// turn ignore it.
+    struct SavedFile: Codable, Equatable {
+        /// Its absolute path.
+        var path: String
+        /// A bookmark without security scope (the app isn't sandboxed);
+        /// nil when the file couldn't be read.
+        var bookmark: Data?
+        /// A move the page hasn't applied yet: the notebook's old path on
+        /// the server the tab opens on (`PageTabState.movedFrom`).
+        var movedFrom: String? = nil
+        /// When that move was found. Absent too in sets saved before it was
+        /// kept.
+        var movedAt: Date? = nil
+
+        /// The file `target` shows in a page made for `pagePlace`: a
+        /// notebook or data file on this Mac, else nil. Reads the disk.
+        static func of(_ target: WindowTarget, pagePlace: WorkspacePagePlace) -> SavedFile? {
+            let url: URL
+            switch target {
+            case .file(let file):
+                url = file.standardizedFileURL
+            case .machineFile(let id, let path):
+                guard case .thisMac(let verified) = pagePlace.place,
+                      verified.caseInsensitiveCompare(id) == .orderedSame,
+                      let root = pagePlace.root
+                else { return nil }
+                url = URL(fileURLWithPath: root, isDirectory: true)
+                    .appendingPathComponent(String(path.drop { $0 == "/" }), isDirectory: false)
+                    .standardizedFileURL
+            case .folder, .console, .machineFolder:
+                return nil
+            }
+            return SavedFile(path: url.path, bookmark: try? url.bookmarkData())
+        }
+
+        /// Whether this is the file `target` shows, by their paths alone.
+        func names(_ target: WindowTarget) -> Bool {
+            switch target {
+            case .file(let url): path == url.standardizedFileURL.path
+            case .machineFile(_, let machinePath): path.hasSuffix(machinePath)
+            case .folder, .console, .machineFolder: false
+            }
+        }
     }
 
     var tabs: [SavedTab]
@@ -20,6 +67,21 @@ struct RestorableTabSet: Codable, Equatable {
     init(tabs: [SavedTab], selectedIndex: Int) {
         self.tabs = tabs
         self.selectedIndex = selectedIndex
+    }
+
+    /// Whether any tab is a machine's, so restoring it asks whether that
+    /// machine is this Mac's own.
+    var hasMachineTab: Bool {
+        tabs.contains { tab in
+            switch tab {
+            case .page(let target, _, _): target.place.isMachine
+            case .editor(let request, _): request.machine != nil
+            case .terminal(.server, _): true
+            case .terminal: false
+            case .reference(_, _, let sidebarRoot):
+                FolderEntry.location(storageKey: sidebarRoot).flatMap(FolderEntry.machineLocation) != nil
+            }
+        }
     }
 
     /// Safe active index clamped to `0..<tabs.count`, or `0` when empty.

@@ -14,7 +14,7 @@ latest release is supported.
 
 Please don't open a public issue for a vulnerability. Report it
 privately through GitHub:
-[Report a vulnerability](https://github.com/tlockney/ganymede-ui/security/advisories/new)
+[Report a vulnerability](https://github.com/tlockney/ganymede/security/advisories/new)
 (the repository's **Security** tab, then **Report a vulnerability**).
 
 Include the version or commit, the browser, the server it was connected

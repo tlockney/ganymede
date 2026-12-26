@@ -4,16 +4,17 @@ description: >
   XCFramework built from this tree (#1187), the bundled ganymede CLI
   (.github/actions/ganymede-cli), npm ci in apps/web, xcodegen and
   apps/apple/scripts/bootstrap.sh. Used by apps.yml (apple-macos,
-  apple-ios), apple-ui-tests.yml, release.yml and apple-main-build.yml
-  (#547). Runs after the repo's own checkout.
+  apple-ios), apple-ui-tests.yml, release.yml, apple-main-build.yml and
+  apple-testflight.yml (#547). Runs after the repo's own checkout.
 
 inputs:
   caches:
     description: >
       Restore and save caches: the XCFramework and CLI built from this
       tree (#486), Rust, npm and Swift packages. CI only: a signed build
-      (release.yml, apple-main-build.yml) passes 'false', so no cache a pull
-      request could have written reaches an app that ships.
+      (release.yml, apple-main-build.yml, apple-testflight.yml) leaves it
+      'false', so no cache a pull request could have written reaches an app
+      that ships.
     default: 'false'
   sentry-sourcemaps:
     description: >
@@ -29,6 +30,12 @@ inputs:
       'false' for the iOS jobs, which bundle no command line tool:
       bootstrap.sh gets GANYMEDE_CLI=none and skips building one (#686).
     default: 'true'
+  ffi-targets:
+    description: >
+      The XCFramework slices to build, as GANYMEDE_FFI_TARGETS
+      (scripts/build-xcframework.sh): space-separated Rust targets. Empty
+      builds all.
+    default: ''
 
 runs:
   using: composite
@@ -38,13 +45,14 @@ runs:
     # workspace's Cargo files, crates/, the journal skill the server
     # embeds, and the build script. So only a change to those builds it
     # (#486). Pull requests restore main's cache but can't write one main
-    # reads.
+    # reads. Chosen slices are in the key, so a partial framework is never
+    # restored as a full one.
     - id: ffi
       if: ${{ inputs.caches == 'true' }}
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: .ffi-cache/GanymedeFFI.xcframework
-        key: ganymede-xcframework-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/**', 'plugins/ganymede-journal/skills/**', 'scripts/build-xcframework.sh') }}
+        key: ganymede-xcframework-${{ runner.arch }}-${{ inputs.ffi-targets != '' && format('{0}-', inputs.ffi-targets) || '' }}${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/**', 'plugins/ganymede-journal/skills/**', 'scripts/build-xcframework.sh') }}
     - if: ${{ steps.ffi.outputs.cache-hit != 'true' }}
       uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
       with:
@@ -90,6 +98,7 @@ runs:
     - shell: bash
       run: apps/apple/scripts/bootstrap.sh
       env:
+        GANYMEDE_FFI_TARGETS: ${{ inputs.ffi-targets }}
         GANYMEDE_XCFRAMEWORK: ${{ steps.ffi.outputs.cache-hit == 'true' && format('{0}/.ffi-cache/GanymedeFFI.xcframework', github.workspace) || '' }}
         GANYMEDE_CLI: ${{ inputs.cli == 'false' && 'none' || steps.cli.outputs.path }}
         SENTRY_SOURCEMAPS: ${{ inputs.sentry-sourcemaps == 'true' && '1' || '' }}

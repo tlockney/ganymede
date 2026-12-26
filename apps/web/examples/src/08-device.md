@@ -11,7 +11,7 @@ device. Run the cells one at a time: several open a dialog or a picker.
 (cdp-kernel)" (on the Mac, "TypeScript (cdp-kernel, in app)"). Kernels on
 a server can ask for the methods that need no permission. Everywhere else
 it is `undefined`, so each cell checks first. The
-[Device API page](https://github.com/tlockney/ganymede-ui/blob/main/docs/device.md)
+[Device API page](https://github.com/tlockney/ganymede/blob/main/apps/web/docs/device.md)
 lists every method and where it works.
 
 ## What this device offers

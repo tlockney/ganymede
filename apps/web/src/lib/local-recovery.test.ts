@@ -4,6 +4,7 @@ import {
   LOCAL_RECOVERY_MAX_NOTEBOOK_BYTES,
   LOCAL_RECOVERY_MAX_TOTAL_BYTES,
   createIndexedDbLocalRecoveryStore,
+  type LocalRecoveryStore,
   createMemoryLocalRecoveryStore,
   hasLocalRecoveryChanges,
   localRecoveryKey,
@@ -310,6 +311,42 @@ describe('createMemoryLocalRecoveryStore (#808)', () => {
     await store.removeUnder('ganymede:', 'renamed');
     expect(await store.get('ganymede:', 'renamed/sub/a.ipynb')).toBeUndefined();
     expect(await store.get('ganymede:', 'other/b.ipynb')).toBeDefined();
+  });
+});
+
+describe.each([
+  ['memory', () => createMemoryLocalRecoveryStore()],
+  ['IndexedDB', () => createIndexedDbLocalRecoveryStore({ idb: createMockIdbFactory().idb })],
+])('moveUnder with keptSince, %s store (#1232)', (_, create) => {
+  async function withTwo() {
+    const store = create();
+    for (const [name, now] of [
+      ['at', 100],
+      ['after', 101],
+    ] as const) {
+      await store.save({
+        scope: 's',
+        path: `dir/${name}.ipynb`,
+        content: makeNotebook(name),
+        reason: 'unsaved_edits',
+        now,
+      });
+    }
+    return store;
+  }
+  const paths = async (store: LocalRecoveryStore) =>
+    (await store.listAll()).map(r => r.path).sort();
+
+  it('leaves what was updated after it, and moves what was updated at it', async () => {
+    const store = await withTwo();
+    await store.moveUnder('s', 'dir', 'to', 100);
+    expect(await paths(store)).toEqual(['dir/after.ipynb', 'to/at.ipynb']);
+  });
+
+  it('moves everything without it', async () => {
+    const store = await withTwo();
+    await store.moveUnder('s', 'dir', 'to');
+    expect(await paths(store)).toEqual(['to/after.ipynb', 'to/at.ipynb']);
   });
 });
 

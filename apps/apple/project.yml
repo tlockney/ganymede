@@ -640,7 +640,7 @@ targets:
         ITSAppUsesNonExemptEncryption: false
         UILaunchScreen: {}
         UIApplicationSceneManifest:
-          # Terminals open in their own scene beside the notebook on iPad.
+          # More than one window of the app on iPad.
           UIApplicationSupportsMultipleScenes: true
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
@@ -704,8 +704,11 @@ targets:
       - path: Sources/Ganymede/ServerHost.swift
       - path: Sources/Ganymede/KernelHost.swift
       - path: Sources/Ganymede/AppKernels.swift
+      - path: Sources/Ganymede/KernelTrace.swift
       - path: Sources/Ganymede/PyodideSettings.swift
       - path: Sources/Ganymede/PageScripts.swift
+      - path: Sources/Ganymede/ServerPorts.swift
+      - path: Sources/Ganymede/SidebarFileMoves.swift
       - path: Sources/Ganymede/LedgerPrompter.swift
       - path: Sources/Ganymede/DeviceSettings.swift
       - path: Sources/Ganymede/Terminal/TerminalTransport.swift
@@ -727,6 +730,9 @@ targets:
       - path: Sources/Ganymede/HeaderStatus.swift
       - path: Sources/Ganymede/StatusBarState.swift
       - path: Sources/Ganymede/UITestHarness.swift
+      # Keeping windows on Quit (#1224).
+      - path: Sources/Ganymede/ReopenWindows.swift
+      - path: Sources/Ganymede/SavedTabsWait.swift
       # Places: connected machines (#701).
       - path: Sources/Ganymede/ServerEndpoint.swift
       - path: Sources/Ganymede/RemoteConnectionGuard.swift
@@ -768,6 +774,8 @@ targets:
       - path: Sources/Ganymede/ZenMode.swift
       # The Mac's menu commands in the palette (#1167).
       - path: Sources/Ganymede/MenuCommands.swift
+      # What VoiceOver reads for Change Kernel's items (ganymede-ui#1494).
+      - path: Sources/Ganymede/KernelMenuLabels.swift
       - path: Sources/Ganymede/MenuKeysReadout.swift
       - path: Sources/Ganymede/SwitchSaveGuard.swift
       - path: Sources/Ganymede/RecentHosts.swift
@@ -803,11 +811,15 @@ targets:
       - path: Sources/Ganymede/Tabs/TabDragGeometry.swift
       - path: Sources/Ganymede/Tabs/TabOverviewState.swift
       - path: Sources/Ganymede/Tabs/RestorableTabSet.swift
+      # What a saved tab set restores to (#1224).
+      - path: Sources/Ganymede/Tabs/RestoredTabs.swift
       # The per-tab restore both restorable sets share (#1160).
       - path: Sources/Ganymede/Tabs/LenientTabRestoration.swift
       # iPad Split View, toolbar, and touch tab strip rules (#914).
       - path: Sources/Ganymede/Touch/IPadLayout.swift
       - path: Sources/Ganymede/Touch/IPadTabStore.swift
+      # What was open, for the iPad and iPhone to reopen (#1225).
+      - path: Sources/Ganymede/Touch/LastOpen.swift
       # Which notebook-only toolbar items show on the iPad (#1337).
       - path: Sources/Ganymede/Touch/IPadToolbarItems.swift
       - path: Sources/Ganymede/FileSearch.swift
@@ -893,8 +905,11 @@ targets:
       - path: Sources/Ganymede/ServerHost.swift
       - path: Sources/Ganymede/KernelHost.swift
       - path: Sources/Ganymede/AppKernels.swift
+      - path: Sources/Ganymede/KernelTrace.swift
       - path: Sources/Ganymede/PyodideSettings.swift
       - path: Sources/Ganymede/PageScripts.swift
+      - path: Sources/Ganymede/ServerPorts.swift
+      - path: Sources/Ganymede/SidebarFileMoves.swift
       - path: Sources/Ganymede/LedgerPrompter.swift
       - path: Sources/Ganymede/DeviceSettings.swift
       - path: Sources/Ganymede/Terminal/TerminalTransport.swift
@@ -915,6 +930,9 @@ targets:
       - path: Sources/Ganymede/HeaderStatus.swift
       - path: Sources/Ganymede/StatusBarState.swift
       - path: Sources/Ganymede/UITestHarness.swift
+      # Keeping windows on Quit (#1224).
+      - path: Sources/Ganymede/ReopenWindows.swift
+      - path: Sources/Ganymede/SavedTabsWait.swift
       - path: Sources/Ganymede/ServerEndpoint.swift
       - path: Sources/Ganymede/ThisMacTypes.swift
       - path: Sources/Ganymede/Place.swift
@@ -984,11 +1002,15 @@ targets:
       - path: Sources/Ganymede/Tabs/TabDragGeometry.swift
       - path: Sources/Ganymede/Tabs/TabOverviewState.swift
       - path: Sources/Ganymede/Tabs/RestorableTabSet.swift
+      # What a saved tab set restores to (#1224).
+      - path: Sources/Ganymede/Tabs/RestoredTabs.swift
       # The per-tab restore both restorable sets share (#1160).
       - path: Sources/Ganymede/Tabs/LenientTabRestoration.swift
       # iPad Split View, toolbar, and touch tab strip rules (#914).
       - path: Sources/Ganymede/Touch/IPadLayout.swift
       - path: Sources/Ganymede/Touch/IPadTabStore.swift
+      # What was open, for the iPad and iPhone to reopen (#1225).
+      - path: Sources/Ganymede/Touch/LastOpen.swift
       # Which notebook-only toolbar items show on the iPad (#1337).
       - path: Sources/Ganymede/Touch/IPadToolbarItems.swift
       - path: Sources/Ganymede/FileSearch.swift

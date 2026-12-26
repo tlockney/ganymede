@@ -45,8 +45,8 @@ notebooks are in [Examples](docs/examples.md), and
 - Mac, iPad and iPhone apps with the server in-process — or an optional
   background server on the Mac sharing `ganymede.toml` — with custom tabs,
   a glass sidebar with unified Find, a status bar, and touch-native iPad
-  and iPhone chrome ([ganymede-ui](docs/app.md)); the Mac app is
-  [released](https://github.com/tlockney/ganymede-ui/releases/latest),
+  and iPhone chrome ([apps](docs/app.md)); the Mac app is
+  [released](https://github.com/tlockney/ganymede/releases/latest),
   the iPad and iPhone apps are on TestFlight.
 - Parameters and named results: `ganymede execute -p NAME=VALUE
   --results`, `POST /api/notebooks/run`, and a host API through which a
@@ -67,13 +67,6 @@ notebooks are in [Examples](docs/examples.md), and
   it on ([Privacy](docs/privacy.md)).
 - `ganymede-engine`, a library for embedding, which builds for iOS,
   Android, and wasm ([Embedding](docs/embedding.md)).
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release. From the first release built from this repository, the Mac app is
-> attached to Ganymede's own
-> [latest release](https://github.com/tlockney/ganymede/releases/latest),
-> not ganymede-ui's.
 
 ## Quick start
 
@@ -133,9 +126,9 @@ API and live outside the core.
 
 Cargo workspace at this directory. `docs/` and `site/` are the website, and
 `validation/` holds scripts that drive real JupyterLab and VS Code clients.
-Ganymede's own UI, and the shared TypeScript protocol package that used to
-be `frontend/` here, live in
-[tlockney/ganymede-ui](https://github.com/tlockney/ganymede-ui).
+Ganymede's own UI is in `apps/`: the web app and its TypeScript packages in
+[`apps/web`](apps/web/README.md), and the Mac, iPad and iPhone apps in
+[`apps/apple`](apps/apple/README.md).
 
 The crates, and how they depend on each other, are on the
 [Architecture](docs/architecture.md#inside-ganymede) page.

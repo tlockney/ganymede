@@ -86,6 +86,16 @@ final class PageStateTests: XCTestCase {
         XCTAssertFalse(state.showsJournalPicker, "a data file has no journal switch")
     }
 
+    func testReadsWhetherACellIsEdited() {
+        let body: [String: Any] = ["path": "Io.ipynb", "dirty": false, "kernelMissing": false, "trusted": true,
+                                   "kernels": [Any](), "editingCell": true]
+        XCTAssertEqual(PageState(body: body)?.editingCell, true)
+        var older = body
+        older["editingCell"] = nil
+        XCTAssertEqual(PageState(body: older)?.path, "Io.ipynb", "decoded")
+        XCTAssertNil(PageState(body: older)?.editingCell)
+    }
+
     func testReadsTheNotebookTitle() {
         let body: [String: Any] = [
             "path": "moons/Io.ipynb", "title": "Io moons", "dirty": false,
@@ -151,7 +161,9 @@ final class PageStateTests: XCTestCase {
             let plain = PageState.Kernel(name: "python3", displayName: "Python 3", device: device)
             XCTAssertEqual(plain.pickerName, "Python 3")
             XCTAssertEqual(plain.pickerLabel, "Python 3")
+            XCTAssertNil(PageState.Kernel.label(forPickerName: plain.pickerName))
         }
+        XCTAssertEqual(PageState.Kernel.label(forPickerName: marked.pickerName), marked.pickerLabel)
     }
 
     func testReadsAKernelWithNoDeviceField() {
@@ -620,9 +632,11 @@ final class PageStateTests: XCTestCase {
 
     func testBuildsTheFileMovedArgument() throws {
         let moved = try JSONSerialization.jsonObject(
-            with: Data(PageState.fileMoved(from: "Io.ipynb", to: "moons/Io.ipynb").utf8)) as? [String: Any]
+            with: Data(PageState.fileMoved(
+                from: "Io.ipynb", to: "moons/Io.ipynb", at: Date(timeIntervalSince1970: 1.5)).utf8)) as? [String: Any]
         XCTAssertEqual(moved?["from"] as? String, "Io.ipynb")
         XCTAssertEqual(moved?["to"] as? String, "moons/Io.ipynb")
+        XCTAssertEqual(moved?["at"] as? Int, 1500, "in ms, as the page's Date.now()")
         let deleted = try JSONSerialization.jsonObject(
             with: Data(PageState.fileMoved(from: "moons", to: nil).utf8)) as? [String: Any]
         XCTAssertTrue(deleted?["to"] is NSNull)

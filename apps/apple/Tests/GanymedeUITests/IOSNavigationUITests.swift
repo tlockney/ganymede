@@ -1,4 +1,5 @@
 #if os(iOS)
+import UIKit
 import XCTest
 
 /// iPad & iPhone navigation, orientation, swipe-back preservation, and outline
@@ -140,6 +141,11 @@ final class IOSNavigationUITests: GanymedeUITestCase {
     func testIPadHiddenTabsWebViewsStayOutOfTheAccessibilityTree() throws {
         try XCTSkipUnless(isPad, "iPad-only multi-WebView tab test")
 
+        // Each step that opens a page starts a web content process. On a busy
+        // CI runner the kernel's page took 17 s to load, and in another run
+        // hadn't after 33 s (#1249). A page that never loads still fails.
+        let newPageTimeout: TimeInterval = 90
+
         try writeNotebook(
             relativePath: "hide-alpha.ipynb",
             cells: [codeCell("console.log('HIDE_ALPHA_LIVE_' + (40 + 2));"), markdownCell("# Hide Alpha")]
@@ -155,11 +161,17 @@ final class IOSNavigationUITests: GanymedeUITestCase {
 
         XCUIDevice.shared.orientation = .landscapeLeft
         launchApp(openPath: "hide-alpha.ipynb")
-        waitForNotebookOpen(timeout: 35)
-        waitForPageText("Hide Alpha", timeout: 25)
+        waitForNotebookOpen(timeout: newPageTimeout)
+        waitForPageText("Hide Alpha", timeout: newPageTimeout)
         waitFor(element("ipad-tab-strip"), timeout: 10)
         element("run-button").tap()
-        waitForPageText("HIDE_ALPHA_LIVE_42", timeout: 30)
+        waitForPageText("HIDE_ALPHA_LIVE_42", timeout: newPageTimeout)
+        // The app wrote the kernel log a failed test prints (#1249).
+        XCTAssertTrue(
+            waitUntil(timeout: 10) {
+                kernelLogText.contains("page ready") && kernelLogText.contains("answered: message")
+            },
+            "kernel log: \(kernelLogText)")
 
         for name in ["hide-beta", "hide-gamma"] {
             let row = app.descendants(matching: .any)
@@ -167,7 +179,7 @@ final class IOSNavigationUITests: GanymedeUITestCase {
                 .firstMatch
             waitFor(row, timeout: 15)
             row.tap()
-            waitForPageText("Hide \(name.dropFirst(5).capitalized)", timeout: 25)
+            waitForPageText("Hide \(name.dropFirst(5).capitalized)", timeout: newPageTimeout)
         }
 
         let tabs = elements("ipad-tab")
@@ -196,7 +208,7 @@ final class IOSNavigationUITests: GanymedeUITestCase {
         // The heading of the entry it opened at, `jupyter.display(obj, options?)`.
         let referenceText = app.webViews.staticTexts
             .containing(NSPredicate(format: "label CONTAINS 'display(obj'")).firstMatch
-        XCTAssertTrue(waitUntil(timeout: 15) { referenceText.exists }, "the reference page is in the tree")
+        XCTAssertTrue(waitUntil(timeout: newPageTimeout) { referenceText.exists }, "the reference page is in the tree")
         alphaTab.tap()
         waitForPageText("HIDE_ALPHA_LIVE_42", timeout: 15)
         assertReachablePages(["hide-alpha"], of: notebooks, "back on Alpha")
@@ -302,6 +314,119 @@ final class IOSNavigationUITests: GanymedeUITestCase {
         add(attachment)
     }
 
+    /// While a cell is edited with the on-screen keyboard, the iPhone's
+    /// header strip and bottom bar go, and the key row's Hide keyboard brings
+    /// them back (ganymede#1241).
+    func testIPhoneEditingACellMakesRoomForCode() throws {
+        try checkEditingMakesRoom(.portrait)
+    }
+
+    /// In landscape the keyboard leaves least room (ganymede#1241).
+    func testIPhoneEditingACellMakesRoomForCodeInLandscape() throws {
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        try checkEditingMakesRoom(.landscapeLeft)
+    }
+
+    private func checkEditingMakesRoom(_ orientation: UIDeviceOrientation) throws {
+        try XCTSkipIf(isPad, "iPhone-only bars")
+
+        try writeNotebook(relativePath: "room.ipynb", cells: [codeCell("'ROOM_FOR_CODE'")])
+        openOnPhone("room", orientation: orientation)
+        waitFor(element("phone-header-strip"), timeout: 10)
+
+        let hide = try editShowingKeyboard(codeText("ROOM_FOR_CODE"))
+        waitForDisappear(element("phone-bottom-bar"), timeout: 10)
+        waitForDisappear(element("phone-header-strip"), timeout: 10)
+        // The system's form bar, with its arrows and checkmark.
+        waitForDisappear(app.toolbars["Toolbar"].buttons["Done"], timeout: 10)
+
+        hide.tap()
+        waitFor(element("phone-bottom-bar"), timeout: 10)
+        waitFor(element("phone-header-strip"), timeout: 10)
+    }
+
+    /// The last cell of a long notebook, tapped low on the screen, ends above
+    /// the key row (ganymede#1241).
+    func testIPhoneTappingTheLastCellKeepsItAboveTheKeyRow() throws {
+        try XCTSkipIf(isPad, "iPhone-only bars")
+
+        let cells = (1...30).map { codeCell("'CELL_\($0)'") } + [codeCell("'LAST_CELL'")]
+        try writeNotebook(relativePath: "long.ipynb", cells: cells)
+        openOnPhone("long", orientation: .portrait)
+        waitFor(codeText("CELL_1"), timeout: 25)
+
+        let last = codeText("LAST_CELL")
+        for _ in 0..<30 where !(last.exists && last.isHittable) {
+            app.webViews.firstMatch.swipeUp(velocity: .slow)
+        }
+        let hide = try editShowingKeyboard(last)
+        let top = app.navigationBars.firstMatch
+        let onScreen = waitUntil(timeout: 10) {
+            last.exists && hide.exists && last.frame.maxY <= hide.frame.minY
+                && last.frame.minY >= top.frame.maxY
+        }
+        XCTAssertTrue(onScreen, "the tapped cell is not between the navigation bar and the key row")
+    }
+
+    /// Next cell onto a code cell selects it without opening the keyboard
+    /// (ganymede#1241).
+    func testIPhoneNextCellLeavesTheKeyboardDown() throws {
+        try XCTSkipIf(isPad, "iPhone-only bottom bar")
+
+        try writeNotebook(relativePath: "steps.ipynb", cells: [codeCell("'FIRST_STEP'"), codeCell("'NEXT_STEP'")])
+        openOnPhone("steps", orientation: .portrait)
+
+        // Without a software keyboard the check below would prove nothing.
+        let hide = try editShowingKeyboard(codeText("FIRST_STEP"))
+        hide.tap()
+        let keyboard = app.keyboards.firstMatch
+        waitForDisappear(keyboard, timeout: 10)
+        waitFor(element("phone-bottom-bar"), timeout: 10)
+
+        let next = app.buttons["Next cell"].firstMatch
+        waitFor(next, timeout: 10)
+        next.tap()
+        let stepper = element("phone-stepper-label")
+        XCTAssertTrue(
+            waitUntil(timeout: 10) { stepper.exists && stepper.label == "Cell 2 of 2" },
+            "Next cell did not move to the second cell")
+        // The keyboard would take a moment to come up.
+        XCTAssertFalse(
+            keyboard.waitForExistence(timeout: 3) && keyboard.isHittable, "Next cell opened the keyboard")
+        XCTAssertTrue(element("phone-bottom-bar").exists)
+    }
+
+    private func openOnPhone(_ stem: String, orientation: UIDeviceOrientation) {
+        XCUIDevice.shared.orientation = orientation
+        launchApp()
+        let row = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@ OR title CONTAINS %@", stem, stem))
+            .firstMatch
+        waitFor(row, timeout: 25)
+        row.tap()
+        waitForNotebookOpen(timeout: 35)
+        waitFor(element("phone-bottom-bar"), timeout: 10)
+    }
+
+    private func codeText(_ text: String) -> XCUIElement {
+        app.webViews.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+    }
+
+    /// Taps `code` and answers the key row's Hide keyboard, or skips the test
+    /// where no software keyboard shows.
+    private func editShowingKeyboard(_ code: XCUIElement) throws -> XCUIElement {
+        waitFor(code, timeout: 25)
+        code.tap()
+        // A simulator with a hardware keyboard connected shows no software one.
+        let keyboard = app.keyboards.firstMatch
+        guard keyboard.waitForExistence(timeout: 10), keyboard.frame.height > 120 else {
+            throw XCTSkip("The simulator showed no software keyboard: disconnect its hardware keyboard")
+        }
+        let hide = app.webViews.buttons["Hide keyboard"].firstMatch
+        waitFor(hide, timeout: 10)
+        return hide
+    }
+
     func testIPhoneSwipeBackPreservesPageAndKernelAndOutlineSheetScrolls() throws {
         try XCTSkipIf(isPad, "iPhone-only NavigationStack & Outline sheet test")
 
@@ -350,6 +475,156 @@ final class IOSNavigationUITests: GanymedeUITestCase {
         waitFor(targetHeading, timeout: 10)
         targetHeading.tap()
         waitForDisappear(sheet, timeout: 10)
+    }
+
+    /// The tabs and the selected one are back after the app is closed
+    /// (#1225). The relaunch ignores the scene's own saved tabs, which
+    /// `terminate` may keep and a swipe in the App Switcher drops, so only
+    /// what the app keeps can bring them back.
+    func testIPadReopensTheLastWindowsTabs() throws {
+        try XCTSkipUnless(isPad, "iPad-only tab test")
+
+        try writeNotebook(relativePath: "keep-alpha.ipynb", cells: [markdownCell("# Keep Alpha")])
+        try writeNotebook(relativePath: "keep-beta.ipynb", cells: [markdownCell("# Keep Beta")])
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        launchApp(openPath: "keep-alpha.ipynb")
+        waitForNotebookOpen(timeout: 35)
+        waitForTextInWebView("Keep Alpha", timeout: 25)
+        let row = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS 'keep-beta' OR title CONTAINS 'keep-beta'"))
+            .firstMatch
+        waitFor(row, timeout: 15)
+        row.tap()
+        waitForPageText("Keep Beta", timeout: 25)
+
+        // Alpha selected: not the last tab, nor the one opened last.
+        func tab(_ name: String) -> XCUIElement {
+            element("ipad-tab-strip").buttons
+                .matching(NSPredicate(format: "label CONTAINS[c] %@", name)).firstMatch
+        }
+        waitFor(tab("alpha"), timeout: 10).tap()
+        XCTAssertTrue(waitUntil(timeout: 10) { tab("alpha").isSelected }, "Alpha is selected")
+
+        closeApp()
+        launchApp(keepState: true, extraArguments: ["--uitest-drop-scene-tabs"])
+        waitFor(tab("alpha"), timeout: 35)
+        waitFor(tab("beta"), timeout: 10)
+        XCTAssertEqual(elements("ipad-tab").count, 2)
+        XCTAssertTrue(tab("alpha").isSelected, "Alpha is selected again")
+        waitForPageText("Keep Alpha", timeout: 25)
+    }
+
+    /// The notebook is back after the app is closed, and the list when the
+    /// list was showing (#1225).
+    func testIPhoneReopensTheNotebookOrTheList() throws {
+        try XCTSkipIf(isPad, "iPhone-only NavigationStack test")
+
+        try writeNotebook(relativePath: "keep-solo.ipynb", cells: [markdownCell("# Keep Solo")])
+
+        XCUIDevice.shared.orientation = .portrait
+        launchApp()
+        let row = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS 'keep-solo' OR title CONTAINS 'keep-solo'"))
+            .firstMatch
+        waitFor(row, timeout: 25)
+        row.tap()
+        waitForNotebookOpen(timeout: 35)
+        waitForTextInWebView("Keep Solo", timeout: 25)
+
+        closeApp()
+        launchApp(keepState: true)
+        waitForNotebookOpen(timeout: 35)
+        waitForTextInWebView("Keep Solo", timeout: 25)
+
+        let leftEdge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5))
+        let midScreen = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
+        leftEdge.press(forDuration: 0.05, thenDragTo: midScreen)
+        waitFor(row, timeout: 15)
+        waitForDisappear(element("phone-bottom-bar"), timeout: 10)
+
+        closeApp()
+        launchApp(keepState: true)
+        waitFor(row, timeout: 25)
+        XCTAssertFalse(element("phone-bottom-bar").exists, "the list, not the notebook")
+    }
+
+    /// A link that launches the app opens over the restored tabs, also when
+    /// the selected one is a text file, which has no page (#1225).
+    func testIPadLinkAtLaunchOpensOverTheRestoredTabs() throws {
+        try XCTSkipUnless(isPad, "iPad-only tab test")
+
+        try writeNotebook(relativePath: "link-alpha.ipynb", cells: [markdownCell("# Link Alpha")])
+        try writeNotebook(relativePath: "link-gamma.ipynb", cells: [markdownCell("# Link Gamma")])
+        try writeTextFile(relativePath: "link-notes.txt", contents: "plain notes")
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        launchApp(openPath: "link-alpha.ipynb")
+        waitForNotebookOpen(timeout: 35)
+        let row = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS 'link-notes' OR title CONTAINS 'link-notes'"))
+            .firstMatch
+        waitFor(row, timeout: 15)
+        row.tap()
+
+        func tab(_ name: String) -> XCUIElement {
+            element("ipad-tab-strip").buttons
+                .matching(NSPredicate(format: "label CONTAINS[c] %@", name)).firstMatch
+        }
+        XCTAssertTrue(waitUntil(timeout: 15) { tab("notes").isSelected }, "The text file is selected")
+
+        closeApp()
+        launchApp(
+            keepState: true, link: openLink("link-gamma.ipynb"),
+            extraArguments: ["--uitest-drop-scene-tabs"])
+        waitFor(tab("gamma"), timeout: 35)
+        waitFor(tab("alpha"), timeout: 10)
+        XCTAssertTrue(tab("notes").exists, "The text file's tab is back")
+        XCTAssertTrue(waitUntil(timeout: 15) { tab("gamma").isSelected }, "The link's notebook is selected")
+        waitForPageText("Link Gamma", timeout: 25)
+    }
+
+    /// A link that launches the app wins over the recorded notebook (#1225).
+    func testIPhoneLinkAtLaunchWinsOverTheRecord() throws {
+        try XCTSkipIf(isPad, "iPhone-only NavigationStack test")
+
+        try writeNotebook(relativePath: "link-solo.ipynb", cells: [markdownCell("# Link Solo")])
+        try writeNotebook(relativePath: "link-other.ipynb", cells: [markdownCell("# Link Other")])
+
+        XCUIDevice.shared.orientation = .portrait
+        launchApp()
+        let row = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS 'link-solo' OR title CONTAINS 'link-solo'"))
+            .firstMatch
+        waitFor(row, timeout: 25)
+        row.tap()
+        waitForNotebookOpen(timeout: 35)
+        waitForTextInWebView("Link Solo", timeout: 25)
+
+        closeApp()
+        launchApp(keepState: true, link: openLink("link-other.ipynb"))
+        waitForNotebookOpen(timeout: 35)
+        waitForTextInWebView("Link Other", timeout: 25)
+    }
+
+    /// `ganymede://open?path=` for a file in the test's folder.
+    private func openLink(_ name: String) -> URL {
+        var link = URLComponents()
+        link.scheme = "ganymede"
+        link.host = "open"
+        link.queryItems = [URLQueryItem(name: "path", value: rootDir.appendingPathComponent(name).path)]
+        return link.url!
+    }
+
+    /// Sends the app to the background, as leaving it does, then ends it.
+    private func closeApp() {
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(
+            waitUntil(timeout: 15) {
+                app.state == .runningBackground || app.state == .runningBackgroundSuspended
+            },
+            "the app is in the background")
+        app.terminate()
     }
 }
 #endif

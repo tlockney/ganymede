@@ -8,7 +8,10 @@ all-features = true
 [advisories]
 # Every RustSec advisory against a crate in Cargo.lock fails the job,
 # unmaintained and unsound ones included. Ignore one only with a reason
-# and a link here.
+# and a link here. Both default to "workspace", which passes over crates
+# that only a dependency brings in.
+unmaintained = "all"
+unsound = "all"
 ignore = [
     # smallstr is unmaintained (no vulnerability). It comes in through yrs
     # 0.28, the only Rust Yjs, which ganymede-documents needs; yrs has no

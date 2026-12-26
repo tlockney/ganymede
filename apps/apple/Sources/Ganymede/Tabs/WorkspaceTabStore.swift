@@ -30,6 +30,21 @@ final class PageTabState: Identifiable {
     var pagePlace: WorkspacePagePlace
     /// The folder the sidebar lists and New Notebook uses when this tab is active.
     var sidebarRoot: URL
+    /// The file on this Mac the tab shows, kept for the saved tab set
+    /// (#1224), which views read and so must not touch the disk.
+    var savedFile: RestorableTabSet.SavedFile?
+    /// The restored notebook's move while the app was closed (#1224), for
+    /// the page (`move`). Kept until the page has a notebook open
+    /// (`pageOpened`), or `show` loads something else.
+    var pendingMove: PendingMove?
+    /// Its old path.
+    var movedFrom: String? { pendingMove?.from }
+
+    struct PendingMove: Equatable {
+        var from: String
+        /// When the tab was first restored with the move.
+        var at: Date
+    }
     /// One-time notice shown when a machine's start folder wasn't found (#827).
     var startFolderNotice: String? = nil
     /// Whether the page has said what it shows outside its initial load.
@@ -70,6 +85,38 @@ final class PageTabState: Identifiable {
 
     var effectiveTarget: WindowTarget { target ?? loaded }
 
+    /// What the page is told before it loads: nil unless the notebook moved.
+    var move: NotebookMove? {
+        guard let pendingMove else { return nil }
+        let (from, at) = (pendingMove.from, pendingMove.at)
+        switch loaded {
+        case .file(let url): return NotebookMove(from: from, to: url.path, at: at)
+        case .machineFile(_, let path): return NotebookMove(from: from, to: path, at: at)
+        case .folder, .console, .machineFolder: return nil
+        }
+    }
+
+    /// What the page says it has open. It moves what it keeps by path before
+    /// it opens a notebook (App.tsx), so with one open the move is done.
+    func pageOpened(_ path: String?) {
+        if path != nil, pendingMove != nil { pendingMove = nil }
+    }
+
+    /// Reads `savedFile` again: after the tab shows something else, and
+    /// after a save, which replaces the file, so a bookmark to the old one
+    /// stops following it. A file that can't be read now keeps the bookmark
+    /// it had, as does a restored one whose server isn't verified yet. A
+    /// remote's unverified file is dropped once the page saves (`saved`):
+    /// its address may name another server now.
+    func refreshSavedFile(saved: Bool = false) {
+        let next = RestorableTabSet.SavedFile.of(effectiveTarget, pagePlace: pagePlace)
+        var remote = false
+        if case .machineFile(let id, _) = effectiveTarget { remote = id != ThisMacServer.backgroundMountID }
+        if next == nil, !(saved && remote), savedFile?.names(effectiveTarget) == true { return }
+        if let next, next.bookmark == nil, next.path == savedFile?.path { return }
+        if next != savedFile { savedFile = next }
+    }
+
     func currentPlace(using resolver: (WindowTarget) -> Place) -> Place {
         resolver(loaded)
     }
@@ -86,6 +133,8 @@ final class PageTabState: Identifiable {
     ) {
         target = shown
         loaded = shown
+        pendingMove = nil
+        savedFile = nil
         let nextPlace = placeResolver(shown)
         loadedPlace = nextPlace
         pagePlace = WorkspacePagePlace(place: nextPlace, root: thisMacRoot(nextPlace)?.path)
@@ -435,8 +484,17 @@ final class WorkspaceTabController {
         }
     }
 
+    /// The window's first page as it was made, which `restore` may replace
+    /// while nothing has been done with it (#1224).
+    private struct InitialPage {
+        let id: UUID
+        let target: WindowTarget?
+        let loaded: WindowTarget
+    }
+
     private(set) var sessions: [Session] = []
     private(set) var selectedID: UUID
+    @ObservationIgnored private let initialPage: InitialPage?
     /// Whether the in-window `Show All Tabs` (`⇧⌘\`) grid overlay is visible (#905).
     var isShowingOverview = false
 
@@ -468,6 +526,9 @@ final class WorkspaceTabController {
         self.pageDocumentFactory = pageDocumentFactory
         self.editorDocumentFactory = editorDocumentFactory
         self.sessions = sessions
+        initialPage = sessions.count == 1
+            ? sessions[0].pageTab.map { InitialPage(id: $0.id, target: $0.target, loaded: $0.loaded) }
+            : nil
         if sessions.contains(where: { $0.id == selectedID }) {
             self.selectedID = selectedID
         } else {
@@ -785,9 +846,18 @@ final class WorkspaceTabController {
         let saved: [RestorableTabSet.SavedTab] = sessions.map { session in
             switch session.payload {
             case .page(let tab):
+                let target = tab.effectiveTarget
                 return .page(
-                    target: tab.effectiveTarget,
-                    sidebarRoot: FolderEntry.storageKey(tab.sidebarRoot)
+                    target: target,
+                    sidebarRoot: FolderEntry.storageKey(tab.sidebarRoot),
+                    // Not one left over from what the tab showed before.
+                    file: tab.savedFile.flatMap { saved -> RestorableTabSet.SavedFile? in
+                        guard saved.names(target) else { return nil }
+                        var file = saved
+                        file.movedFrom = tab.pendingMove?.from
+                        file.movedAt = tab.pendingMove?.at
+                        return file
+                    }
                 )
             case .editor(let tab):
                 return .editor(
@@ -812,16 +882,23 @@ final class WorkspaceTabController {
 
     /// Replaces the controller's sessions with a restored `RestorableTabSet`
     /// across relaunch (#905), reusing an already-created initial blank/matching
-    /// `PageTabState` when its target matches so it never loads twice.
+    /// `PageTabState` when its target matches so it never loads twice. Tabs
+    /// opened while the window waited for the set (#1224), and a first page
+    /// that by then shows something else, are kept after the restored ones,
+    /// one of them selected.
+    /// `moves` is `RestoredTabs.Restored.moves`, and `movedAt` the time of
+    /// those this launch found.
     func restore(
         from tabSet: RestorableTabSet,
         placeResolver: (WindowTarget) -> Place,
         machineNameResolver: (Place) -> String?,
         thisMacRootResolver: (Place) -> URL?,
-        fallbackRoot: URL
+        fallbackRoot: URL,
+        moves: [Int: RestoredTabs.Move] = [:],
+        movedAt: Date = Date()
     ) {
         guard !tabSet.tabs.isEmpty else { return }
-        let existingInitial = sessions.count == 1 ? sessions[0].pageTab : nil
+        let existingInitial = untouchedInitialPage
         var reusedInitial = false
         var restored: [Session] = []
 
@@ -833,20 +910,26 @@ final class WorkspaceTabController {
             return fallback
         }
 
-        for saved in tabSet.tabs {
+        for (index, saved) in tabSet.tabs.enumerated() {
             switch saved {
-            case .page(let target, let sidebarKey):
+            case .page(let target, let sidebarKey, let file):
                 let place = placeResolver(target)
                 let machineName = machineNameResolver(place)
                 let sidebarRoot = resolvedSidebar(sidebarKey, in: place, fallback: target.folder)
-                if !reusedInitial, let initial = existingInitial,
-                   initial.effectiveTarget == target {
+                // A window's page is loaded for its target routed (#954),
+                // while its own value can still name the unrouted one.
+                // Not for a moved notebook: a page already loading
+                // wouldn't be told where it was.
+                if !reusedInitial, moves[index] == nil, let initial = existingInitial,
+                   initial.effectiveTarget == target || (initial.loaded == target && !initial.pageReported) {
                     reusedInitial = true
                     initial.target = target
                     initial.loaded = target
                     initial.loadedPlace = place
                     initial.pagePlace = WorkspacePagePlace(place: place, root: thisMacRootResolver(place)?.path)
                     initial.sidebarRoot = sidebarRoot
+                    initial.savedFile = file
+                    initial.pendingMove = nil
                     let descriptor = initial.descriptor(place: place, machineName: machineName)
                     restored.append(Session(id: initial.id, descriptor: descriptor, payload: .page(initial)))
                 } else {
@@ -858,6 +941,8 @@ final class WorkspaceTabController {
                         sidebarRoot: sidebarRoot,
                         document: pageDocumentFactory()
                     )
+                    pageTab.savedFile = file
+                    pageTab.pendingMove = moves[index].map { .init(from: $0.from, at: $0.at ?? movedAt) }
                     let descriptor = pageTab.descriptor(place: place, machineName: machineName)
                     restored.append(Session(id: pageTab.id, descriptor: descriptor, payload: .page(pageTab)))
                 }
@@ -924,16 +1009,47 @@ final class WorkspaceTabController {
         }
 
         guard !restored.isEmpty else { return }
+        let opened = sessions.filter { $0.id != existingInitial?.id }
+        let openedSelection = opened.contains(where: { $0.id == selectedID }) ? selectedID : opened.last?.id
+        let selection = openedSelection ?? restored[tabSet.clampedSelectedIndex].id
+        let next = restored + opened
         if let window = hostWindow {
-            for old in sessions where !(reusedInitial && old.id == existingInitial?.id) {
+            // A reused first page is in both, under the same id.
+            for old in sessions where !next.contains(where: { $0.id == old.id }) {
                 detachSessionDocument(old, from: window)
                 old.retireResources()
             }
         }
-        sessions = restored
-        selectedID = restored[tabSet.clampedSelectedIndex].id
+        sessions = next
+        selectedID = selection
         selectionHistory.removeAll()
         syncWindowDocumentAttachments()
+    }
+
+    /// Whether the window has only its first page, as it was made.
+    var isUntouched: Bool { sessions.count == 1 && untouchedInitialPage != nil }
+
+    /// The window's only page, while it has reported nothing and the person
+    /// has run no command on it: it can load something else (#1238).
+    var onlyUnusedPage: PageTabState? {
+        guard sessions.count == 1, let page = activePage,
+              !page.pageReported, !page.page.usedByPerson
+        else { return nil }
+        return page
+    }
+
+    /// The first page, while it still shows what it was made with, has
+    /// nothing unsaved and no command of the person's. Its first report may
+    /// name the target it was routed to.
+    private var untouchedInitialPage: PageTabState? {
+        guard let made = initialPage,
+              let page = sessions.first(where: { $0.id == made.id })?.pageTab,
+              page.loaded == made.loaded,
+              page.target == made.target || page.target == made.loaded,
+              !page.document.dirty,
+              !page.page.usedByPerson
+        else { return nil }
+        return page
     }
 
     func selectNext() {

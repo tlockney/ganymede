@@ -526,6 +526,22 @@ settings button, or a `ganymede:show-settings` window event).
   and the PWA caches them on first use instead of precaching them for
   everyone.
 
+- Each notebook's conversation is its own IndexedDB database. An item in
+  local storage per notebook (`ganymede-ui:agent-session:<id>`,
+  `src/lib/agent-workspace.ts`) names it: a key is minted when the
+  notebook's agent first opens, and the item moves with a rename, so a new
+  file at the old path gets another (ganymede#1226). A notebook's id is its
+  server and path. A trash, or an eviction past 5000 items, deletes the
+  database with the last item naming it (ganymede#1232). In a
+  window on this Mac other than through the app's own server, the Mac app
+  gives the page that server's folder (`window.ganymedeLocalRoot`), and the
+  id is the one the app's own server gives the file. Both storages belong to
+  the page's origin, port included, so the app keeps to one port.
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release, which leaves the database behind.
+
 - `index.ts` and `tools.ts` are the spike's harness and notebook tools
   (ganymede-ui#124); the agent panel that uses them comes next.
 
@@ -533,7 +549,7 @@ settings button, or a `ganymede:show-settings` window event).
 
 [`apple/`](../../apple/README.md) is a SwiftUI app for macOS and iPadOS (and
 iOS) built from one set of sources. XcodeGen generates the Xcode project
-from `apple/project.yml`. It runs Ganymede in its
+from `apps/apple/project.yml`. It runs Ganymede in its
 own process and shows this web app in a `WKWebView`:
 
 ![The app process: SwiftUI, the Ganymede server from GanymedeFFI, and a web view showing ganymede-ui](images/apple-app.svg)
@@ -544,8 +560,9 @@ own process and shows this web app in a `WKWebView`:
   keys of `ganymede.toml`), starts the server, and returns its URL with a
   token. `ServerHost.swift` wraps it.
 - `AppModel.swift` starts the server with the bundled `dist/` as the
-  static site, reusing the last port so the page keeps its origin and its
-  `localStorage`. On the Mac it serves `/`, and each window
+  static site, keeping to one port so the page keeps its origin, its
+  `localStorage` and its agent sessions (`ServerPorts`: another port only
+  for a launch that finds it taken). On the Mac it serves `/`, and each window
   (`WindowTarget.swift`) loads the page with `?open=` a notebook's absolute
   path or `?dir=` a folder's, so any file opens without a restart. On iOS
   it starts in multi-root mode (`"mounts"` in the server config, updated live
@@ -569,7 +586,7 @@ own process and shows this web app in a `WKWebView`:
   delegate's `application(_:open:)`, which queues them in `OpenRequests`;
   opening an already-open notebook focuses its tab.
 - Two sandboxed app extensions give notebooks a Quick Look preview and a
-  Finder thumbnail (`apple/Sources/QuickLook`). The preview shows
+  Finder thumbnail (`apps/apple/Sources/QuickLook`). The preview shows
   `preview.html`, a page of its own (`vite build --mode quicklook`, about
   5 MB) that renders the file with this app's notebook view and
   rendermime, read-only and with every output untrusted, in a web view
@@ -610,6 +627,14 @@ own process and shows this web app in a `WKWebView`:
   notebook is pushed onto it; its page lives in a `WebViewStore`, which
   keeps the `WKWebView` and its coordinator while the list shows, so going
   back doesn't reload the page and the list can run the page's commands.
+- Room for code on the iPhone (ganymede#1241): the page posts
+  `PageState.editingCell` while a cell's editor has the focus in edit mode.
+  `PageModel` follows the keyboard's frame notifications and tells the page
+  with the `on-screen-keyboard` command, which replaces the key row's own
+  height test (the app's hidden bars would upset it). While both hold, the
+  header strip and bottom bar are not drawn (`PhoneEditingChrome`) and
+  `PageWebView` returns no `inputAccessoryView`, which WebKit's content view
+  takes from its web view.
 - Shared Mac config, background server and menu bar: `SharedConfig.swift`
   reads and patches `ganymede.toml` through `ganymede_config_read` /
   `ganymede_config_set` (#902) for settings shared with `ganymede serve`
@@ -759,7 +784,7 @@ comm.
 The in-app TypeScript kernel stays on WebKit's Worker (the ganymede#646
 engine decision, 2026-11-20); the apps link no V8. Experimental headless
 runners (Share Sheet, Shortcuts' Run Script on Device, and Widgets) use
-JavaScriptCore (`apple/Sources/Ganymede/Runner/`).
+JavaScriptCore (`apps/apple/Sources/Ganymede/Runner/`).
 
 `Terminal/` holds the built-in terminal's pieces (#117): `TerminalSurface`,
 a SwiftUI view over [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm)'s
@@ -783,8 +808,7 @@ so there `SSHTerminalTransport` speaks SSH in the app with Apple's
 and shell on one session channel, signed in with the app's ed25519 key
 (`SSHKey.swift`, in the keychain), and host keys trusted on first use per
 remote (`HostKeyStore`). On iPad, terminals open in a bottom panel under the
-notebook (`IPadPanel.swift`, using the same `PanelController`) or as a
-standalone scene (`WindowGroup(for: TerminalRequest.self)`); SwiftTerm's
+notebook (`IPadPanel.swift`, using the same `PanelController`); SwiftTerm's
 key row gives Esc, Ctrl, Tab and arrows on the software keyboard.
 
 `Editor/` is the text editor (#122). In the apps the page registers no
@@ -792,8 +816,7 @@ editor of its own: its sidebar enables files that aren't notebooks when
 the app has an `openFile` message handler and the page uses the app's own
 server or its mount of a connected machine (#855), and posts the file's
 path there. The app opens an
-`EditorWindow` (`WindowGroup(for: EditorRequest.self)`; a full-screen
-cover on iPhone). `EditorDocument` reads and saves the file with
+`EditorWindow`: a tab on the Mac and iPad, a full-screen cover on iPhone. `EditorDocument` reads and saves the file with
 `TextFileClient`, through `/api/contents` with `format=text`, and polls
 its `last_modified` every few seconds: a change on disk reloads the file,
 or, with unsaved edits, shows a bar to keep either version. A save sends
@@ -823,9 +846,9 @@ Chromium in PR CI (against `npm run build:e2e`, the app plus test hooks
 that production builds lack, #1174), and `npm run e2e:webkit` runs
 desktop WebKit plus iPad and iPhone viewports
 (`.github/workflows/web-e2e-webkit.yml`, #918). Swift unit tests live in
-`apple/Tests/GanymedeTests/`, and native XCUITest suites
+`apps/apple/Tests/GanymedeTests/`, and native XCUITest suites
 (`GanymedeUITests` on macOS, `GanymedeUITests-iOS` on iPad and iPhone
 Simulators) plus automated dark/light Fremont Bridge screenshot capture
-live in `apple/Tests/GanymedeUITests/` (`.github/workflows/apple-ui-tests.yml`,
+live in `apps/apple/Tests/GanymedeUITests/` (`.github/workflows/apple-ui-tests.yml`,
 #919). See [CONTRIBUTING.md](../CONTRIBUTING.md) and
 [apple/README.md](../../apple/README.md#build) for the commands.

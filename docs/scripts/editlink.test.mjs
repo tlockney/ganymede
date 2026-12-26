@@ -9,9 +9,9 @@ const serialized = new Function("return " + editLink.toString())();
 
 const cases = [
   ["cell-api/charts.md", "https://github.com/tlockney/cdp-kernel/edit/main/docs/charts.md"],
-  ["cell-api/device.md", "https://github.com/tlockney/ganymede-ui/blob/main/packages/device/src/device.ts"],
+  ["cell-api/device.md", "https://github.com/tlockney/ganymede/blob/main/apps/web/packages/device/src/device.ts"],
   ["cell-api/x.md", "https://github.com/tlockney/cdp-kernel/tree/main/runtime"],
-  ["ganymede-ui/apps.md", "https://github.com/tlockney/ganymede-ui/edit/main/docs/apps.md"],
+  ["ganymede-ui/apps.md", "https://github.com/tlockney/ganymede/edit/main/apps/web/docs/apps.md"],
   ["install.md", "https://github.com/tlockney/ganymede/edit/main/docs/install.md"],
 ];
 

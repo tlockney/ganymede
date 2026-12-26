@@ -50,19 +50,12 @@ against a real server.
 
 ## Download the Mac app
 
-- [Latest release](https://github.com/tlockney/ganymede-ui/releases/latest):
+- [Latest release](https://github.com/tlockney/ganymede/releases/latest):
   download `Ganymede-macOS-<version>.zip` from the release's assets.
 - [Latest build of `main`](https://github.com/tlockney/ganymede/releases/download/main-build/Ganymede-macOS.zip):
   a direct download from the
   [`main-build`](https://github.com/tlockney/ganymede/releases/tag/main-build)
   prerelease, rebuilt on each push to `main` that changes the app.
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release. From the first release built from this repository, the
-> latest release is
-> [`tlockney/ganymede`'s](https://github.com/tlockney/ganymede/releases/latest),
-> not ganymede-ui's.
 
 Both are signed and notarized apps that run the Ganymede server in their
 own process and can be the default app for `.ipynb` files. The app
@@ -549,7 +542,24 @@ per-request auto-run limit (default 8), and a best-effort
 destructive-command pattern check on `shell_run` (auto-run kernel code
 and notebook cells are not parsed and can still modify or delete files
 through kernel APIs). Read-only notebooks refuse mutations and
-execution, and conversations persist per notebook in IndexedDB.
+execution, and conversations persist per notebook in IndexedDB. For
+notebooks on this device and this Mac, a conversation follows its
+notebook through a rename or move made in the app, and a new notebook at
+the old name starts empty. One moved by another program, or in the Mac
+sidebar with no page of its server open, doesn't bring it along, unless it
+was open in a window at Quit and is reopened at launch on the same server.
+A folder of a connected machine renamed in the Mac sidebar isn't followed.
+Trashing a notebook, with a page of its server open, deletes its conversation:
+in the app's own sidebar only for one on this device or this Mac, in the web
+page's sidebar for one on any server.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release. That keeps a conversation through a rename or move
+> made in the page, or in the iPad and iPhone sidebar for files on the
+> device, but a new notebook at the old name, or at a trashed one's, gets
+> the same conversation. There, trashing one leaves it stored, and one moved
+> by another program starts empty even when reopened.
 
 - **DuckDB:** once SQL, the DuckDB console, a Parquet file or Settings >
   Offline SQL has fetched it, DuckDB's wasm and worker stay in the
@@ -589,7 +599,7 @@ It is a prototype. What it doesn't do yet, or does roughly:
 - **The iPad and iPhone app** is on TestFlight for internal testers
   only, not the App Store.
 
-[Issues](https://github.com/tlockney/ganymede-ui/issues) has the full list.
+[Issues](https://github.com/tlockney/ganymede/issues) has the full list.
 
 ## How it fits together
 
@@ -644,4 +654,4 @@ step, what was checked, and what broke.
 
 [CONTRIBUTING.md](CONTRIBUTING.md) has the commands (checks, tests,
 end-to-end tests, releases) and how changes are made. Work is tracked in
-[issues](https://github.com/tlockney/ganymede-ui/issues).
+[issues](https://github.com/tlockney/ganymede/issues).

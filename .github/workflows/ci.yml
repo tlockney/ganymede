@@ -151,13 +151,14 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo check --workspace --all-targets --locked
 
-  # RustSec advisories against Cargo.lock, duplicate crate versions (as
-  # warnings), and crate sources (deny.toml). Licenses are the rust job's
-  # cargo-about step. A pull request checks advisories only when it can
-  # change the dependency graph (the changes job's deps output, #737), so
-  # an advisory published today fails the PR that touches dependencies,
-  # not every PR; pushes to main, the weekly run (which reports a
-  # failure as an issue) and manual runs check them every time.
+  # RustSec advisories against Cargo.lock and e2e/wasm-smoke/Cargo.lock,
+  # duplicate crate versions (as warnings), and crate sources
+  # (deny.toml). Licenses are the rust job's cargo-about step. A pull
+  # request checks advisories only when it can change the dependency
+  # graph (the changes job's deps output, #737), so an advisory
+  # published today fails the PR that touches dependencies, not every
+  # PR; pushes to main, the weekly run (which reports a failure as an
+  # issue) and manual runs check them every time.
   audit:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
@@ -174,6 +175,10 @@ jobs:
       # Runs even when bans or sources failed, so both results show.
       - if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.deps != 'false') }}
         run: cargo deny --locked check advisories
+      # e2e/wasm-smoke is its own workspace, so the step above never reads
+      # its lockfile (#1216). An ignore only Cargo.lock needs warns here.
+      - if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.deps != 'false') }}
+        run: cargo deny --locked --manifest-path e2e/wasm-smoke/Cargo.toml --config deny.toml check advisories
 
   # The end-to-end suite with real kernels and the Jupyter reference
   # implementation installed, so nothing in it skips: notebooks against
@@ -559,10 +564,19 @@ jobs:
         run: |
           shellcheck -s sh site/install.sh scripts/test-install.sh scripts/test-workstation.sh validation/nb-cli.sh scripts/ci-changes.sh scripts/test-ci-changes.sh scripts/apps-ci-changes.sh
           shellcheck scripts/ensure-main-build.sh scripts/test-ensure-main-build.sh
+          shellcheck scripts/apple-build-number.sh scripts/test-apple-build-number.sh
+          shellcheck scripts/build-xcframework.sh scripts/test-build-xcframework.sh
+          shellcheck scripts/prepend-changelog.sh scripts/test-prepend-changelog.sh
       - if: needs.changes.outputs.code != 'false'
         run: scripts/test-ci-changes.sh
       - if: needs.changes.outputs.code != 'false'
         run: scripts/test-ensure-main-build.sh
+      - if: needs.changes.outputs.code != 'false'
+        run: scripts/test-apple-build-number.sh
+      - if: needs.changes.outputs.code != 'false'
+        run: scripts/test-build-xcframework.sh
+      - if: needs.changes.outputs.code != 'false'
+        run: scripts/test-prepend-changelog.sh
       - if: needs.changes.outputs.code != 'false'
         run: scripts/test-install.sh sh
       - if: needs.changes.outputs.code != 'false'

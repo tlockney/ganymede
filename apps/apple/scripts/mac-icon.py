@@ -6,7 +6,7 @@ Mac icon is the iOS artwork scaled into Apple's macOS icon grid: an 824 pt
 rounded square, 100 pt in from each edge of the 1024 pt canvas, with a soft
 drop shadow below it, written at every size the asset catalog lists.
 
-Run it from apple/ after changing the iOS icon:
+Run it from apps/apple/ after changing the iOS icon:
 
     python3 scripts/mac-icon.py
 

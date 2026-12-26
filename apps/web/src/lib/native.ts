@@ -100,6 +100,11 @@ export type NativeHooks = {
  * `window-active` takes `on` or `off`: whether the app's window for this page
  * is in front and key, which `document.hasFocus()` can't say in a web view
  * (journal notifications stay quiet for the journal in view, #1391).
+ * `on-screen-keyboard` takes `on` or `off`: whether the iPhone app sees the
+ * on-screen keyboard up, which decides the key row in place of the page's
+ * own measure, as the app's bars hide with it (`PageState.editingCell`,
+ * ganymede#1241). Only the iPhone app sends it, and always as the page becomes
+ * ready: that is how the page knows it is there (`appFollowsKeyboard`).
  * `restart-run-all` restarts the kernel, then runs every cell (#812).
  * `insert-snippet` takes `{ code, language }` as JSON (the API reference's
  * example) and adds it as a code cell below the active cell (#1186).
@@ -185,6 +190,7 @@ export const PAGE_COMMANDS = {
   'find-in-notebook': 'arg',
   'watch-memory': 'arg',
   'window-active': 'arg',
+  'on-screen-keyboard': 'arg',
   'inspect-variables': 'arg',
   'toggle-variable': 'arg',
   'page-variable': 'arg',
@@ -240,17 +246,20 @@ export function searchRequest(arg: string | undefined): SearchRequest | null {
 /**
  * The `file-moved` command's argument: a file or folder the app renamed
  * (`to`) or deleted (`to: null`) itself, not through the contents API, so
- * the page's Recents follow it (#240). Null when it isn't one.
+ * the page's Recents follow it (#240). `at` is when, in ms: a page still
+ * loading hears of it late (#1226). Null when it isn't one.
  */
-export function fileMove(arg: string | undefined): { from: string; to: string | null } | null {
+export function fileMove(
+  arg: string | undefined,
+): { from: string; to: string | null; at?: number } | null {
   if (!arg) return null;
   try {
     const value: unknown = JSON.parse(arg);
     if (!value || typeof value !== 'object') return null;
-    const { from, to } = value as Record<string, unknown>;
+    const { from, to, at } = value as Record<string, unknown>;
     if (typeof from !== 'string' || !from) return null;
     if (to !== null && (typeof to !== 'string' || !to)) return null;
-    return { from, to };
+    return typeof at === 'number' ? { from, to, at } : { from, to };
   } catch {
     return null;
   }
@@ -416,6 +425,13 @@ export type PageState = {
   accessWanted: string[];
   /** The active cell's type. */
   cellType: string | null;
+  /**
+   * Whether a cell's editor has the focus in edit mode and the key row can
+   * show for it (ganymede#1241): with the on-screen keyboard up, the iPhone
+   * app then hides its bars. False while the page is pinch zoomed, when the
+   * row hides, and in the journal and a read-only notebook.
+   */
+  editingCell?: boolean;
   /**
    * The 0-based index of the active cell in Notebook view, or the current
    * visible reading cell in Journal view (#913); null when no notebook is open

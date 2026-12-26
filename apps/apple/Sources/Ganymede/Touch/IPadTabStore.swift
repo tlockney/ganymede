@@ -636,6 +636,12 @@ final class IPadTabStore {
         selectedSession?.pageTab
     }
 
+    /// Whether replacing the tabs would discard something of the person's: a
+    /// tab with unsaved edits, or a page they have run a command on (#1225).
+    var holdsPersonsWork: Bool {
+        sessions.contains { $0.isDirty || $0.pageTab?.page.usedByPerson == true }
+    }
+
     var activeEditorTab: IPadEditorTabState? {
         selectedSession?.editorTab
     }
@@ -777,6 +783,20 @@ final class IPadTabStore {
         else { return }
         let prev = sessions[(index - 1 + sessions.count) % sessions.count]
         select(prev.id)
+    }
+
+    /// Selects a page tab of this device, opening one if there is none, for
+    /// a parked link to be delivered to (#1225): a text file's tab and the
+    /// reference's have no page.
+    func showThisDevicePageTab() {
+        if let active = activePageTab, active.place.isThisDevice { return }
+        if let recent = allPageTabs
+            .filter({ $0.place.isThisDevice })
+            .max(by: { $0.lastFocusedAt < $1.lastFocusedAt }) {
+            select(recent.id)
+        } else {
+            openBlankTab(place: .thisDevice)
+        }
     }
 
     // MARK: - Opening Tabs
@@ -1202,13 +1222,13 @@ final class IPadTabStore {
 
     /// Updates open and hibernated tabs after a sidebar rename (`to != nil`)
     /// or delete (`to == nil`) on `place`.
-    func handleFileMoved(from rawFrom: String, to rawTo: String?, in place: Place) {
+    func handleFileMoved(from rawFrom: String, to rawTo: String?, in place: Place, at: Date = Date()) {
         let from = IPadTabTarget.cleanPath(rawFrom)
         let to = rawTo.map(IPadTabTarget.cleanPath)
         guard !from.isEmpty else { return }
         if rawTo != nil, to?.isEmpty == true { return }
 
-        let moveArg = PageState.fileMoved(from: from, to: to)
+        let moveArg = PageState.fileMoved(from: from, to: to, at: at)
         var toClose: [UUID] = []
 
         for session in sessions where session.place == place {
@@ -1297,6 +1317,27 @@ final class IPadTabStore {
         }
         for id in doomed {
             closeTab(id)
+        }
+    }
+
+    /// Closes this device's tabs in a folder that is no longer among
+    /// `folders`, the app's mount names (#1225): a folder removed since the
+    /// tabs were saved.
+    func pruneRemovedFolders(keeping folders: [String]) {
+        let paths: [String] = sessions.filter { $0.place.isThisDevice }.compactMap { session in
+            switch session.payload {
+            case .page(let tab):
+                if case .console(let folder, _, _) = tab.target { return folder }
+                return tab.target.notebookPath
+            case .editor(let tab):
+                return tab.request.path
+            case .reference:
+                return nil
+            }
+        }
+        let used = Set(paths.compactMap { $0.split(separator: "/").first.map(String.init) })
+        for folder in used.subtracting(folders) {
+            handleMountRemoved(folder)
         }
     }
 
@@ -1428,6 +1469,14 @@ final class IPadTabStore {
         }
         let selectedIndex = sessions.firstIndex { $0.id == selectedID } ?? 0
         return IPadRestorableTabSet(tabs: saved, selectedIndex: selectedIndex)
+    }
+
+    /// Restores what the app kept at launch, without the tabs of a machine
+    /// or folder removed since (#1225).
+    func restore(from saved: IPadRestorableTabSet, places: Set<Place>, folders: [String]) {
+        restore(from: saved)
+        pruneRemovedPlaces(valid: places)
+        pruneRemovedFolders(keeping: folders)
     }
 
     /// Restores tabs from `@SceneStorage("ipad.tabs")`. Only the selected tab

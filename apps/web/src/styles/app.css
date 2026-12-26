@@ -2377,16 +2377,24 @@ button {
   gap: 6px;
   padding: 6px max(8px, var(--safe-right)) 6px max(8px, var(--safe-left));
   height: 48px;
-  overflow-x: auto;
-  overscroll-behavior-x: contain;
-  scrollbar-width: none;
   background: var(--toolbar-bg);
   -webkit-backdrop-filter: saturate(180%) blur(20px);
   backdrop-filter: saturate(180%) blur(20px);
   border-top: 0.5px solid var(--separator);
 }
 
-.keyboard-bar::-webkit-scrollbar {
+/* The keys swipe sideways; Hide keyboard stays at the end. */
+.keyboard-bar-keys {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+
+.keyboard-bar-keys::-webkit-scrollbar {
   display: none;
 }
 
@@ -2400,6 +2408,14 @@ button {
   background: var(--control-bg);
   font-size: 16px;
   touch-action: manipulation;
+}
+
+.keyboard-bar-key.keyboard-bar-hide {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  padding: 0;
 }
 
 .keyboard-bar-key.text {

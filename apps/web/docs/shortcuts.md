@@ -97,6 +97,22 @@ symbols code needs most. tab, esc and the arrows do what the keys do: tab
 completes or indents, esc leaves edit mode. Swipe the bar sideways for
 more symbols.
 
+The key at the end of the bar, which stays put as the others swipe, hides
+the keyboard: it leaves edit mode. In the iPhone app, while a cell is
+edited with the on-screen keyboard, only the navigation bar is above the
+notebook and only this bar is between it and the keyboard: the header
+strip, the bottom bar and the system's arrows and checkmark are hidden,
+and Hide keyboard brings the first two back. Other text fields keep them.
+
+In the iPhone app, going to a cell (Next, Previous, the outline or go to
+cell) selects it and scrolls it to the top without starting to edit it, so
+the keyboard stays down, or closes if it was up. Tap the code to edit it,
+or press Return on a hardware keyboard.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
 After tab, the bar has modifier keys: ⌃ ⌥ ⌘ on an iPhone or iPad, ctrl
 and alt elsewhere. Tap one to latch it (it shows pressed) and tap it again
 to release it; several can be latched. The next key on the bar goes with

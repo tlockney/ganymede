@@ -17,3 +17,8 @@ docs/scripts/work/
 # CI copies the Linux release binary here for the image (#460).
 /container/bin/
 examples/journals/*/data/
+
+# macOS and Jupyter leave these in any folder.
+.DS_Store
+._.DS_Store
+.ipynb_checkpoints/

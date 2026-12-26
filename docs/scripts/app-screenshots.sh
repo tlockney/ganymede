@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Captures dark and light Fremont Bridge screenshots across Mac, iPad, and
-# iPhone ({mac,ipad,iphone}-{light,dark}.png) by bootstrapping a ganymede-ui
-# checkout and delegating to apple/scripts/capture-screenshots.sh
+# iPhone ({mac,ipad,iphone}-{light,dark}.png) by bootstrapping apps/apple in
+# this tree and delegating to apps/apple/scripts/capture-screenshots.sh
 # (ScreenshotUITests / ScreenshotUITests-iOS).
 #
-#   app-screenshots.sh [flags] UI_CHECKOUT [OUT_DIR]
-#     --skip-bootstrap          skip apple/scripts/bootstrap.sh (reuse existing
-#                               apple/Ganymede.xcodeproj and apple/build/)
+#   app-screenshots.sh [flags] [OUT_DIR]
+#     --skip-bootstrap          skip apps/apple/scripts/bootstrap.sh (reuse
+#                               existing apps/apple/Ganymede.xcodeproj and
+#                               apps/apple/build/)
 #     --skip-build              alias for --skip-bootstrap
 #     --only all|macos|mac|ios|ipad|iphone
 #                               capture a subset of platforms (default: all)
@@ -14,23 +15,26 @@
 # OUT_DIR defaults to docs/images/apps in this repository.
 #
 # Env:
-#   WORK                  scratch dir for DerivedData and (when GANYMEDE_REF is
-#                         a commit SHA) a ganymede checkout (default: ./work
-#                         next to this script)
+#   WORK                  scratch dir for DerivedData (default: ./work next
+#                         to this script)
 #   DERIVED_DATA          Xcode DerivedData path (default: $WORK/DerivedData)
-#   GANYMEDE_REF          override ci.yml's pinned ganymede release tag or SHA
-#   GANYMEDE_DIR          build GanymedeFFI.xcframework from this checkout
-#   GANYMEDE_XCFRAMEWORK  copy a prebuilt GanymedeFFI.xcframework
-#   GANYMEDE_CLI          copy a prebuilt ganymede CLI binary (or "none")
 #   IPAD_UDID             specific iPad Simulator UDID (default: newest 13" Pro)
 #   IPHONE_UDID           specific iPhone Simulator UDID (default: newest Pro)
 #
-# Needs macOS with Xcode, the iOS Simulator runtime, Node, and XcodeGen.
+# Passed through to bootstrap.sh, which builds GanymedeFFI.xcframework and
+# the command line tool from this tree when none of these is set:
+#   GANYMEDE_XCFRAMEWORK  copy an XCFramework built earlier
+#   GANYMEDE_DIR          build the XCFramework and CLI from that checkout
+#   GANYMEDE_REF          download that release tag's XCFramework and CLI
+#   GANYMEDE_CLI          copy this CLI binary, or "none" to bundle none
+#
+# Needs macOS with Xcode, the iOS Simulator runtime, Node, XcodeGen, and Rust
+# (rustup) for what is built from source.
 # See docs/development.md, "App screenshots".
 set -euo pipefail
 
 usage() {
-  sed -n '2,29p' "$0"
+  sed -n '2,33p' "$0"
 }
 
 skip_bootstrap=0
@@ -55,67 +59,34 @@ case "$only" in
   *) echo "unknown platform for --only: $only (expected all|macos|mac|ios|ipad|iphone)" >&2; exit 2 ;;
 esac
 
-if [ $# -lt 1 ] || [ $# -gt 2 ]; then
+if [ $# -gt 1 ]; then
   usage >&2
   exit 2
 fi
 
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
-ui=$(cd "$1" && pwd)
-out_arg=${2:-"$repo/docs/images/apps"}
+apple="$repo/apps/apple"
+out_arg=${1:-"$repo/docs/images/apps"}
 mkdir -p "$out_arg"
 out=$(cd "$out_arg" && pwd)
 work=${WORK:-"$here/work"}
 mkdir -p "$work"
 derived=${DERIVED_DATA:-"$work/DerivedData"}
 
-capture_script="$ui/apple/scripts/capture-screenshots.sh"
-if [ ! -x "$capture_script" ]; then
-  echo "error: missing executable $capture_script (update ganymede-ui checkout to v0.19.0 or later)" >&2
-  exit 1
-fi
-
 bootstrap() {
-  local ref origin
-  if [ -z "${GANYMEDE_DIR:-}" ] && [ -z "${GANYMEDE_XCFRAMEWORK:-}" ]; then
-    ref=${GANYMEDE_REF:-}
-    if [ -z "$ref" ]; then
-      ref=$(sed -n 's/^ *GANYMEDE_REF: *//p' "$ui/.github/workflows/ci.yml" | head -1 | tr -d "\"'" | awk '{print $1}')
-    fi
-    if [ -z "$ref" ]; then
-      echo "error: could not read GANYMEDE_REF from $ui/.github/workflows/ci.yml; set GANYMEDE_REF, GANYMEDE_DIR, or GANYMEDE_XCFRAMEWORK" >&2
-      exit 1
-    fi
-    if [[ "$ref" == v* ]]; then
-      export GANYMEDE_REF="$ref"
-      echo "== ganymede release $ref"
-    else
-      origin=$(git -C "$ui" remote get-url origin | sed 's/ganymede-ui/ganymede/')
-      if [ ! -d "$work/ganymede/.git" ]; then
-        git clone --quiet "$origin" "$work/ganymede"
-      fi
-      git -C "$work/ganymede" fetch --quiet --tags origin
-      git -C "$work/ganymede" fetch --quiet origin "$ref" 2>/dev/null || true
-      git -C "$work/ganymede" checkout --quiet --detach "$ref"
-      unset GANYMEDE_REF
-      export GANYMEDE_DIR="$work/ganymede"
-      echo "== ganymede commit $ref"
-    fi
-  fi
-
   # bootstrap.sh only installs when node_modules is missing, which goes stale
   # across pulls.
-  (cd "$ui" && npm ci)
-  "$ui/apple/scripts/bootstrap.sh"
+  (cd "$repo/apps/web" && npm ci)
+  "$apple/scripts/bootstrap.sh"
 }
 
 if [ "$skip_bootstrap" = 0 ]; then
   bootstrap
-elif [ ! -d "$ui/apple/Ganymede.xcodeproj" ]; then
-  echo "error: $ui/apple/Ganymede.xcodeproj not found; omit --skip-bootstrap to run bootstrap.sh first" >&2
+elif [ ! -d "$apple/Ganymede.xcodeproj" ]; then
+  echo "error: $apple/Ganymede.xcodeproj not found; omit --skip-bootstrap to run bootstrap.sh first" >&2
   exit 1
 fi
 
-DERIVED_DATA="$derived" SCREENSHOT_PLATFORM="$platform" "$capture_script" "$out"
+DERIVED_DATA="$derived" SCREENSHOT_PLATFORM="$platform" "$apple/scripts/capture-screenshots.sh" "$out"
 echo "done: $out"

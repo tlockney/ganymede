@@ -1,10 +1,11 @@
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CommandRegistry } from '@lumino/commands';
 import type { Notebook } from '@jupyterlab/notebook';
 import { Signal } from '@lumino/signaling';
 import { resetHeights } from '../lib/keyboard-bar';
+import { resetAppKeyboardForTests, setAppKeyboardUp } from '../lib/on-screen-keyboard';
 import { IS_APPLE } from '../lib/apple-keys';
 import { TOUCH_QUERY } from '../lib/useNarrow';
 import { KeyboardBar } from './KeyboardBar';
@@ -44,11 +45,12 @@ beforeEach(() => {
 
 afterEach(() => {
   resetHeights();
+  resetAppKeyboardForTests();
   vi.unstubAllGlobals();
   document.body.replaceChildren();
 });
 
-function setup() {
+function setup(onEditingChange?: (editing: boolean) => void) {
   const host = document.createElement('div');
   const input = document.createElement('textarea');
   host.append(input);
@@ -60,8 +62,10 @@ function setup() {
     activeCellChanged: new Signal({}),
   } as unknown as Notebook;
   const commands = { execute: vi.fn(async () => {}) } as unknown as CommandRegistry;
-  render(<KeyboardBar notebook={notebook} commands={commands} />);
-  return { notebook, commands, input, host };
+  const view = render(
+    <KeyboardBar notebook={notebook} commands={commands} onEditingChange={onEditingChange} />,
+  );
+  return { notebook, commands, input, host, view };
 }
 
 /** Emits a signal the fake notebook owns. */
@@ -128,6 +132,132 @@ describe('KeyboardBar', () => {
     const { input } = setup();
     await keyboardComesUp(input);
     expect(screen.queryByRole('toolbar')).toBeNull();
+  });
+
+  describe('when the notebook’s scroller is resized (ganymede#1241)', () => {
+    let observers: FakeResizeObserver[];
+    class FakeResizeObserver {
+      observed: Element[] = [];
+      disconnected = false;
+      constructor(readonly callback: () => void) {
+        observers.push(this);
+      }
+      observe(element: Element) {
+        this.observed.push(element);
+      }
+      disconnect() {
+        this.disconnected = true;
+      }
+    }
+    const resize = () => observers.filter(o => !o.disconnected).forEach(o => o.callback());
+
+    beforeEach(() => {
+      observers = [];
+      vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+    });
+    afterEach(() => vi.restoreAllMocks());
+
+    /** The bar showing, over a scroller that by default still has its old height. */
+    async function clamped(caretTop = 600, height = 660) {
+      const made = setup();
+      const size = { height, scrollTop: 300 };
+      const outer = document.createElement('div');
+      outer.style.overflowY = 'auto';
+      Object.defineProperties(outer, {
+        scrollHeight: { get: () => 960 },
+        clientHeight: { get: () => size.height },
+        clientWidth: { get: () => 400 },
+        // Clamped as a browser does.
+        scrollTop: {
+          get: () => size.scrollTop,
+          set: (top: number) => {
+            size.scrollTop = Math.max(0, Math.min(top, 960 - size.height));
+          },
+        },
+      });
+      outer.getBoundingClientRect = () => ({ top: 100 }) as DOMRect;
+      outer.append(made.host);
+      document.body.append(outer);
+      Object.assign(made.notebook, { outerNode: outer });
+      // The caret moves with the scrolling.
+      vi.spyOn(document, 'getSelection').mockReturnValue({
+        rangeCount: 1,
+        getRangeAt: () => ({
+          getBoundingClientRect: () => {
+            const top = caretTop - (size.scrollTop - 300);
+            return { top, bottom: top + 18, height: 18 };
+          },
+        }),
+      } as unknown as Selection);
+      await keyboardComesUp(made.input);
+      return { ...made, outer, size };
+    }
+
+    it('reveals the caret again once the scroller can scroll to it', async () => {
+      const { outer, size } = await clamped();
+      expect(observers.at(-1)!.observed).toEqual([outer]);
+      expect(size.scrollTop).toBe(300);
+      size.height = 308;
+      resize();
+      // 72 below the caret, above the bar's top at 402.
+      expect(size.scrollTop).toBe(300 + (618 + 72 - 402));
+    });
+
+    it('reveals the caret with the margin as the row appears, with nothing resized', async () => {
+      const { size } = await clamped(600, 308);
+      expect(size.scrollTop).toBe(300 + (618 + 72 - 402));
+    });
+
+    it('leaves the margin once the scroller is resized', async () => {
+      const { size } = await clamped(380);
+      // Clamped at 660 high: 300 is as far as it goes.
+      expect(size.scrollTop).toBe(300);
+      size.height = 308;
+      resize();
+      expect(size.scrollTop).toBe(300 + (398 + 72 - 402));
+    });
+
+    it('reveals again when the scroller is back at its first size', async () => {
+      const { size } = await clamped();
+      size.height = 308;
+      resize();
+      size.scrollTop = 300;
+      size.height = 660;
+      size.scrollTop = 200;
+      resize();
+      // The caret is at 700: 718 + 72 - 402 from 200, clamped to 300.
+      expect(size.scrollTop).toBe(300);
+    });
+
+    it('brings down a caret that the resize left above the top', async () => {
+      const { size } = await clamped(40);
+      expect(size.scrollTop).toBe(300);
+      size.height = 308;
+      resize();
+      expect(size.scrollTop).toBe(300 - 68);
+    });
+
+    it('leaves the person’s scrolling alone when nothing resized', async () => {
+      const { size } = await clamped(40);
+      resize();
+      expect(size.scrollTop).toBe(300);
+    });
+
+    it('keeps the small margin while the caret moves', async () => {
+      const { size } = await clamped(380);
+      size.height = 308;
+      document.dispatchEvent(new Event('selectionchange'));
+      // Only clear of the bar: 398 + 8 - 402.
+      expect(size.scrollTop).toBe(304);
+    });
+
+    it('stops watching when the row goes', async () => {
+      const { input } = await clamped();
+      input.blur();
+      await settle();
+      expect(observers.length).toBeGreaterThan(0);
+      expect(observers.every(o => o.disconnected)).toBe(true);
+    });
   });
 
   describe('modifier keys (#1378)', () => {
@@ -336,6 +466,172 @@ describe('KeyboardBar', () => {
         emit(notebook.stateChanged, { name: 'mode' });
         expect(ctrl()).toHaveAttribute('aria-pressed', 'false');
       });
+    });
+  });
+
+  describe('when the iPhone app says whether the keyboard is up (ganymede#1241)', () => {
+    const bar = () => screen.queryByRole('toolbar', { name: 'Keys' });
+    const say = async (up: boolean) => {
+      act(() => setAppKeyboardUp(up));
+      await settle();
+    };
+
+    it('shows though the visible area is less than 120 points shorter', async () => {
+      const { input } = setup();
+      await settle();
+      input.focus();
+      viewport.height = 710;
+      await say(true);
+      expect(bar()).toHaveStyle({ top: '710px' });
+    });
+
+    it('stays as the app’s hidden bars give the page height back', async () => {
+      const { input } = setup();
+      await keyboardComesUp(input);
+      await say(true);
+      viewport.height = 720;
+      viewport.dispatchEvent(new Event('resize'));
+      await settle();
+      expect(bar()).toHaveStyle({ top: '720px' });
+    });
+
+    it('hides when the app says down, though the visible area is short', async () => {
+      const { input } = setup();
+      await keyboardComesUp(input);
+      expect(bar()).not.toBeNull();
+      await say(false);
+      expect(bar()).toBeNull();
+    });
+
+    it('stops listening to the app when it unmounts', async () => {
+      const { view } = setup();
+      await settle();
+      const frames = vi.fn(() => 0);
+      vi.stubGlobal('requestAnimationFrame', frames);
+      view.unmount();
+      act(() => setAppKeyboardUp(true));
+      expect(frames).not.toHaveBeenCalled();
+    });
+
+    it('still needs a cell being edited, a touch screen and no pinch zoom', async () => {
+      const { input } = setup();
+      await say(true);
+      expect(bar()).toBeNull();
+      input.focus();
+      await settle();
+      expect(bar()).not.toBeNull();
+      viewport.scale = 2;
+      viewport.dispatchEvent(new Event('resize'));
+      await settle();
+      expect(bar()).toBeNull();
+      viewport.scale = 1;
+      coarse = false;
+      viewport.dispatchEvent(new Event('resize'));
+      await settle();
+      expect(bar()).toBeNull();
+    });
+  });
+
+  describe('reports whether a cell is edited (ganymede#1241)', () => {
+    it('on focus and blur, once per change', async () => {
+      const onEditing = vi.fn();
+      const { input, notebook } = setup(onEditing);
+      await settle();
+      expect(onEditing).not.toHaveBeenCalled();
+      input.focus();
+      await settle();
+      emit(notebook.stateChanged, { name: 'dirty' });
+      await settle();
+      expect(onEditing.mock.calls).toEqual([[true]]);
+      input.blur();
+      await settle();
+      expect(onEditing.mock.calls).toEqual([[true], [false]]);
+    });
+
+    it('on leaving edit mode', async () => {
+      const onEditing = vi.fn();
+      const { input, notebook } = setup(onEditing);
+      input.focus();
+      await settle();
+      (notebook as unknown as { mode: string }).mode = 'command';
+      emit(notebook.stateChanged, { name: 'mode' });
+      await settle();
+      expect(onEditing).toHaveBeenLastCalledWith(false);
+    });
+
+    it('false while the page is pinch zoomed, as the row hides', async () => {
+      const onEditing = vi.fn();
+      const { input } = setup(onEditing);
+      input.focus();
+      await settle();
+      viewport.scale = 1.5;
+      viewport.dispatchEvent(new Event('resize'));
+      await settle();
+      expect(onEditing.mock.calls).toEqual([[true], [false]]);
+      viewport.scale = 1;
+      viewport.dispatchEvent(new Event('resize'));
+      await settle();
+      expect(onEditing.mock.calls).toEqual([[true], [false], [true]]);
+    });
+
+    it('false when it unmounts, as for the journal or a read-only notebook', async () => {
+      const onEditing = vi.fn();
+      const { input, view } = setup(onEditing);
+      input.focus();
+      await settle();
+      view.unmount();
+      expect(onEditing.mock.calls).toEqual([[true], [false]]);
+    });
+
+    it('false when another notebook takes its place', async () => {
+      const onEditing = vi.fn();
+      const { input, view, notebook, commands } = setup(onEditing);
+      input.focus();
+      await settle();
+      const other = {
+        mode: 'command',
+        activeCell: null,
+        stateChanged: new Signal({}),
+        activeCellChanged: new Signal({}),
+      } as unknown as Notebook;
+      expect(other).not.toBe(notebook);
+      view.rerender(
+        <KeyboardBar notebook={other} commands={commands} onEditingChange={onEditing} />,
+      );
+      expect(onEditing.mock.calls).toEqual([[true], [false]]);
+    });
+  });
+
+  describe('Hide keyboard (ganymede#1241)', () => {
+    const hide = () => screen.getByRole('button', { name: 'Hide keyboard' });
+
+    it('is pinned outside the keys that scroll, in the one toolbar', async () => {
+      const { input } = setup();
+      await keyboardComesUp(input);
+      expect(screen.getAllByRole('toolbar')).toHaveLength(1);
+      expect(screen.getByRole('toolbar', { name: 'Keys' })).toContainElement(hide());
+      expect(hide().closest('.keyboard-bar-keys')).toBeNull();
+      expect(
+        screen.getByRole('button', { name: 'Run the cell' }).closest('.keyboard-bar-keys'),
+      ).not.toBeNull();
+    });
+
+    it('leaves edit mode and releases the modifiers', async () => {
+      const { input, commands } = setup();
+      await keyboardComesUp(input);
+      const ctrl = screen.getByRole('button', { name: 'Control' });
+      await userEvent.click(ctrl);
+      expect(ctrl).toHaveAttribute('aria-pressed', 'true');
+      await userEvent.click(hide());
+      expect(commands.execute).toHaveBeenCalledWith('command-mode');
+      expect(ctrl).toHaveAttribute('aria-pressed', 'false');
+    });
+
+    it('keeps the focus on pointerdown, as the other keys do', async () => {
+      const { input } = setup();
+      await keyboardComesUp(input);
+      expect(fireEvent.pointerDown(hide())).toBe(false);
+      expect(fireEvent.mouseDown(hide())).toBe(false);
     });
   });
 });

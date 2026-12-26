@@ -1,0 +1,116 @@
+name: TestFlight build
+
+# The iPad and iPhone app built from the ref this is started on, by hand,
+# and uploaded to TestFlight (#1287). It is not a release: no version bump,
+# tag, GitHub release, changelog entry or other artifact.
+#
+# The build number is <base>.<run number>, or <base>.<run number>.<attempt>
+# on a rerun, where base is the latest release's build number: above that
+# release's upload and every earlier build from here
+# (scripts/apple-build-number.sh). It refuses to run unless the tree's
+# version is the latest release's, so it can't take a number under a
+# version a release is about to upload. A rerun of a build job that already
+# uploaded gets a new number; rerunning only a failed notes job keeps the
+# build's.
+
+on:
+  workflow_dispatch:
+    inputs:
+      upload:
+        description: Upload to TestFlight; off only builds and signs
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+# One run at a time, whatever the ref, so uploads stay in run order.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  apple-testflight-build:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    environment: release
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      build_number: ${{ steps.version.outputs.build_number }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Before the slow setup, so a refusal costs little. 501.3.2 is above
+      # 501.3 and still below run 4's 501.4.
+      - id: version
+        name: Version and build number
+        run: |
+          suffix=$GITHUB_RUN_NUMBER
+          if ((GITHUB_RUN_ATTEMPT > 1)); then suffix+=".$GITHUB_RUN_ATTEMPT"; fi
+          # Assigned first: a failed script fails the step here.
+          numbers=$(scripts/apple-build-number.sh --released-version "$suffix")
+          echo "$numbers" >> "$GITHUB_ENV"
+          version=$(sed -n 's/^VERSION=//p' <<< "$numbers")
+          build_number=$(sed -n 's/^BUILD_NUMBER=//p' <<< "$numbers")
+          {
+            echo "version=$version"
+            echo "build_number=$build_number"
+          } >> "$GITHUB_OUTPUT"
+          echo "Ganymede $version ($build_number) from ${GITHUB_SHA::12}"
+      # As release.yml's `ios` job: no caches, since this build is signed
+      # (#547). Only the device slice of the XCFramework, which is all the
+      # archive links.
+      - uses: ./.github/actions/apple-setup
+        with:
+          sentry-sourcemaps: 'true'
+          sentry-auth-token: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          cli: 'false'
+          ffi-targets: aarch64-apple-ios
+      - name: Sign and upload to TestFlight
+        run: apps/apple/scripts/release-ios.sh
+        env:
+          UPLOAD: ${{ inputs.upload && '1' || '0' }}
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPSTORE_API_KEY_P8: ${{ secrets.APPSTORE_API_KEY_P8 }}
+          APPSTORE_API_KEY_ID: ${{ secrets.APPSTORE_API_KEY_ID }}
+          APPSTORE_API_ISSUER_ID: ${{ secrets.APPSTORE_API_ISSUER_ID }}
+          IOS_CERTIFICATE_P12: ${{ secrets.IOS_CERTIFICATE_P12 }}
+          IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          IOS_PROVISIONING_PROFILE: ${{ secrets.IOS_PROVISIONING_PROFILE }}
+          IOS_SHARE_PROFILE: ${{ secrets.IOS_SHARE_PROFILE }}
+          IOS_WIDGETS_PROFILE: ${{ secrets.IOS_WIDGETS_PROFILE }}
+      - name: Summary
+        env:
+          UPLOADED: ${{ inputs.upload && 'uploaded to TestFlight' || 'not uploaded' }}
+        run: |
+          echo "Ganymede $VERSION ($BUILD_NUMBER) from ${GITHUB_SHA::12} of $GITHUB_REF_NAME: $UPLOADED." >> "$GITHUB_STEP_SUMMARY"
+
+  # "What to Test". A job of its own because it waits up to 40 minutes for
+  # App Store Connect, and macOS runners are scarce. It holds no upload, so
+  # after a failure "Re-run failed jobs" sets the same build's notes.
+  apple-testflight-notes:
+    needs: apple-testflight-build
+    if: ${{ inputs.upload }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    environment: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The notes list the commits since the last build or tag.
+          fetch-depth: 0
+      # No npm ci: the script uses only Node's own modules.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Set the TestFlight notes
+        run: node apps/web/scripts/testflight-notes.mjs
+        env:
+          VERSION: ${{ needs.apple-testflight-build.outputs.version }}
+          BUILD_NUMBER: ${{ needs.apple-testflight-build.outputs.build_number }}
+          APPSTORE_API_KEY_P8: ${{ secrets.APPSTORE_API_KEY_P8 }}
+          APPSTORE_API_KEY_ID: ${{ secrets.APPSTORE_API_KEY_ID }}
+          APPSTORE_API_ISSUER_ID: ${{ secrets.APPSTORE_API_ISSUER_ID }}

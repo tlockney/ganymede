@@ -6,6 +6,39 @@ import XCTest
 final class PhoneChromeTests: XCTestCase {
     private static let minimumAAContrast = 4.5
 
+    // MARK: - Room for code while editing (ganymede#1241)
+
+    func testTheBarsHideOnlyForACellEditedUnderTheKeyboard() {
+        for keyboardUp in [false, true] {
+            for editingCell in [false, true] {
+                for hasNotebook in [false, true] {
+                    for journal in [false, true] {
+                        XCTAssertEqual(
+                            PhoneEditingChrome.showsBars(
+                                keyboardUp: keyboardUp, editingCell: editingCell,
+                                hasNotebook: hasNotebook, journal: journal),
+                            !(keyboardUp && editingCell && hasNotebook && !journal),
+                            "up \(keyboardUp), cell \(editingCell), notebook \(hasNotebook), journal \(journal)"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    func testAHardwareKeyboardsBarIsNotAnOnScreenKeyboard() {
+        let window = CGRect(x: 0, y: 0, width: 420, height: 912)
+        func up(_ keyboard: CGRect) -> Bool {
+            PhoneEditingChrome.keyboardUp(overlap: PhoneEditingChrome.overlap(keyboard: keyboard, window: window))
+        }
+        XCTAssertTrue(up(CGRect(x: 0, y: 566, width: 420, height: 346)))
+        XCTAssertFalse(up(CGRect(x: 0, y: 857, width: 420, height: 55)), "a hardware keyboard's bar")
+        XCTAssertFalse(up(CGRect(x: 0, y: 912, width: 420, height: 346)), "off the screen")
+        XCTAssertFalse(up(CGRect(x: 0, y: 792, width: 420, height: 120)), "not more than the minimum")
+        XCTAssertEqual(
+            PhoneEditingChrome.overlap(keyboard: CGRect(x: 0, y: 2000, width: 420, height: 300), window: window), 0)
+    }
+
     // MARK: - Display Title
 
     func testDisplayTitlePrefersMetadataTitleThenStripsDatePrefix() {

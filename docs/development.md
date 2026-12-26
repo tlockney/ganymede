@@ -1,7 +1,9 @@
 # Development
 
-Ganymede is a Cargo workspace, and `docs/` is this site. The TypeScript for
-web-view UIs is in [tlockney/ganymede-ui](https://github.com/tlockney/ganymede-ui).
+Ganymede is a Cargo workspace, and `docs/` is this site. The apps are in
+`apps/`: the web app and its TypeScript packages in
+[`apps/web`](../apps/web/CONTRIBUTING.md), and the Mac, iPad and iPhone apps
+in [`apps/apple`](../apps/apple/README.md).
 
 ## Build and test
 
@@ -138,15 +140,22 @@ prompt on known diffs and scores what it catches (on each change to
   the workspace `Cargo.toml` is the oldest supported Rust, and the `msrv`
   job builds with exactly that; raise it on purpose.
 - **Dependencies.** The `audit` job runs `cargo deny` (`deny.toml`):
-  RustSec advisories fail it, duplicate versions show as warnings. A pull
-  request checks advisories only when it changes `Cargo.lock`, a
-  `Cargo.toml` or `deny.toml` (the `changes` job's `deps` output), so a
-  new advisory doesn't fail unrelated pull requests; pushes to `main`,
-  the weekly run and manual runs check them every time. Licenses are
-  checked by `cargo about` against `about.toml`.
+  RustSec advisories fail it, on indirect dependencies and in
+  `e2e/wasm-smoke`'s lockfile too; duplicate versions show as warnings.
+  A pull request checks advisories only when it changes `Cargo.lock`
+  (either one), a `Cargo.toml` or `deny.toml` (the `changes` job's
+  `deps` output), so a new advisory doesn't fail unrelated pull
+  requests; pushes to `main`, the weekly run and manual runs check them
+  every time. Licenses are checked by `cargo about` against `about.toml`.
   Dependabot (`.github/dependabot.yml`) opens weekly grouped bumps for
   Cargo, npm, and the actions; its pull requests are exempt from the
   linked-issue check.
+- **Docs dependency override.** `docs/package.json` overrides
+  VitePress's `vite` to `^6.4.6`. VitePress 1.6.4 asks for `^5.4.14`,
+  and no vite 5 release fixes GHSA-p4f5-76q4-ffq7 or the other dev
+  server advisories (#1284). Drop the override when moving to VitePress 2,
+  which needs a newer vite. After a change there, run `npm audit` in
+  `docs/` and build the site ([This site](#this-site)).
 - **Docs-only changes.** A pull request, or a push to `main`, that
   changes only `docs/`, `site/` (other than `site/install.sh`), or
   Markdown builds nothing: the `changes` job (`scripts/ci-changes.sh`)
@@ -175,6 +184,9 @@ prompt on known diffs and scores what it catches (on each change to
   (`macos` or `macos_cli` from `scripts/apps-ci-changes.sh`) and puts it
   on the `main-build` prerelease ([Mac main builds](releasing.md#mac-main-builds));
   `apple-ui-tests.yml` runs the XCUITests nightly and by hand;
+  `apple-testflight.yml` uploads the iPad and iPhone app to TestFlight by
+  hand, without a release
+  ([TestFlight builds](releasing.md#testflight-builds-without-a-release));
   `web-e2e-webkit.yml` runs the WebKit e2e projects nightly on macOS;
   `web-e2e-repeat.yml` repeats one Chromium spec by hand (a flake fix's
   proof); `web-e2e-cdp-kernel-main.yml` runs the e2e suite weekly against
@@ -270,35 +282,30 @@ Markdown in `docs/`, built by VitePress:
 
 ```sh
 cd docs && npm install
-npm run fetch-ui # ganymede-ui's docs, from its main branch
-npm run fetch-cell-api # the cell API reference, from cdp-kernel and ganymede-ui
+npm run fetch-ui # the apps' docs, from apps/web/docs/
+npm run fetch-cell-api # the cell API reference, from cdp-kernel and apps/web/packages/device
+npm run fetch-examples # the example notebooks and agent journals
 npm run dev      # live preview
 npm run build    # into docs/.vitepress/dist
 ```
 
-The pages under `/docs/ganymede-ui/` are
-[tlockney/ganymede-ui](https://github.com/tlockney/ganymede-ui)'s
-`docs/*.md`, copied into `docs/ganymede-ui/` (not committed) by
-`npm run fetch-ui`; set `GANYMEDE_UI_DIR` to copy from a local checkout
-instead. Edit them in ganymede-ui. Without the copy the site builds
-without them. ganymede-ui's `docs` workflow used to send a
-`repository_dispatch` (`ganymede-ui-docs`) when they changed on its
-`main`, which rebuilt and deployed this site. The apps now live in
-`apps/web/`, and that workflow was not moved here (#1191): nothing sends
-the dispatch any more, and `npm run fetch-ui` still reads ganymede-ui's
-`main`, which no longer gets the apps' changes. Reading `apps/web/docs/`
-from this tree instead, and adding it to `pages.yml`'s paths, is a
-follow-up.
+The pages under `/docs/ganymede-ui/` are the apps' docs,
+`apps/web/docs/*.md` (all but the dev log), copied into `docs/ganymede-ui/`
+(not committed) by `npm run fetch-ui`. Edit them in `apps/web/docs/`. The
+path is the one they had while the apps lived in ganymede-ui, so published
+links keep working. The example notebooks under `/docs/examples/` are
+rendered from `apps/web/examples/` and `examples/journals/` by
+`npm run fetch-examples`.
 
 The pages under `/docs/cell-api/` are the reference pages that
 [cdp-kernel](https://github.com/tlockney/cdp-kernel)
 (`docs/jupyter-reference.md`, `docs/widgets-reference.md`) and
-ganymede-ui's device package
-([`packages/device/docs/reference.md`](https://github.com/tlockney/ganymede-ui/blob/main/packages/device/docs/reference.md))
+the device package
+([`apps/web/packages/device/docs/reference.md`](../apps/web/packages/device/docs/reference.md))
 generate from the doc comments on their types,
 copied into `docs/cell-api/` (not committed) by `npm run fetch-cell-api`;
-set `CDP_KERNEL_DIR` or `GANYMEDE_UI_DIR` to copy from a local
-checkout. Edit the doc comments there. The chart gallery
+set `CDP_KERNEL_DIR` to copy cdp-kernel's from a local checkout. Edit the
+doc comments at their source. The chart gallery
 (`docs/charts.md`, `/docs/cell-api/charts`) is cdp-kernel's guide, written
 by hand, copied the same way. The script points links to
 cdp-kernel's guides at cdp-kernel.org, and other links that leave the
@@ -346,27 +353,26 @@ other.
 
 The landing page's Apps section, `README.md`, and [Ganymede's app](app.md)
 show the Mac, iPad and iPhone apps from `docs/images/apps/`:
-`{mac,ipad,iphone}-{light,dark}.png`, captured from `ganymede-ui`'s
-Fremont Bridge fixture (`2026-11-09-fremont-bridge.ipynb`) via its
+`{mac,ipad,iphone}-{light,dark}.png`, captured from the apps' Fremont
+Bridge fixture (`2026-11-09-fremont-bridge.ipynb`) via their
 `ScreenshotUITests` and `ScreenshotUITests-iOS` XCUITest plans. Re-shoot
-them on a Mac when the apps' look changes, and after a ganymede-ui
-release, with [`docs/scripts/app-screenshots.sh`](scripts/app-screenshots.sh)
-and a ganymede-ui checkout:
+them on a Mac when the apps' look changes, and after a release, with
+[`docs/scripts/app-screenshots.sh`](scripts/app-screenshots.sh):
 
 ```sh
-docs/scripts/app-screenshots.sh ~/src/ganymede-ui docs/images/apps
+docs/scripts/app-screenshots.sh docs/images/apps
 ```
 
-The wrapper bootstraps the `ganymede-ui` checkout against the `GANYMEDE_REF`
-pinned in its `ci.yml` (downloading `GanymedeFFI.xcframework` and the
-bundled CLI for a release tag, or checking out and building from a commit),
-then delegates to `ganymede-ui`'s
-`apple/scripts/capture-screenshots.sh`. Against an already-bootstrapped
-`ganymede-ui` checkout, pass `--skip-bootstrap` or invoke
-`apple/scripts/capture-screenshots.sh /path/to/ganymede/docs/images/apps`
-directly; `--only mac|ipad|iphone|ios` captures a subset.
+The wrapper bootstraps `apps/apple` (building `GanymedeFFI.xcframework` and
+the bundled CLI from this tree unless a
+[`bootstrap.sh`](../apps/apple/scripts/bootstrap.sh) variable says
+otherwise), then delegates to `apps/apple/scripts/capture-screenshots.sh`.
+Once `apps/apple` is bootstrapped, pass `--skip-bootstrap` or invoke
+`apps/apple/scripts/capture-screenshots.sh docs/images/apps` directly. The
+wrapper's `--only mac|ipad|iphone|ios` captures a subset.
 
-It needs macOS with Xcode, the iOS Simulator runtime, Node, and XcodeGen.
+It needs macOS with Xcode, the iOS Simulator runtime, Node, XcodeGen, and
+Rust (rustup) for what is built from this tree.
 `capture-screenshots.sh` boots the largest 13-inch iPad Pro (landscape)
 and newest iPhone Pro (portrait) simulators with the status bar at 9:41,
 runs `ScreenshotUITests` and `ScreenshotUITests-iOS` in both light and
@@ -381,8 +387,8 @@ when dispatched with `capture_screenshots` (the nightly run skips it) and
 uploads the PNGs as one `app-screenshots-<platform>` artifact per platform
 job (`macos`, `ipad`, `iphone`).
 
-`docs/scripts/app-screenshots.sh` keeps its scratch `DerivedData` (and any
-commit-SHA `ganymede` checkout) in `docs/scripts/work/` (git-ignored).
+`docs/scripts/app-screenshots.sh` keeps its scratch `DerivedData` in
+`docs/scripts/work/` (git-ignored).
 Set `GANYMEDE_REF`, `GANYMEDE_DIR`, `GANYMEDE_XCFRAMEWORK`, `GANYMEDE_CLI`,
 `DERIVED_DATA`, `IPAD_UDID`, or `IPHONE_UDID` to override defaults, and
 inspect every picture before committing it.

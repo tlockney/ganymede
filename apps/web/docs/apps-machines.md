@@ -136,6 +136,23 @@ password:
   `jupyter-resource-usage`, kernel memory is omitted quietly in the
   Running list, kernel popover, and status bar.
 
+## Waiting for a machine
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release. There, the Connect sheet opens instead.
+
+A machine's window or tab can load before the machine answers, as when
+Ganymede has just started. On Mac, iPad and iPhone the page then says
+"Couldn't reach _machine_." and names the notebook it will open. It keeps
+trying, waiting longer between tries, and opens the notebook once the machine
+answers. **Retry** tries at once.
+
+If the app still has no connection for the machine after about a minute, the
+page says it isn't connected in Settings, or its connection hasn't come up.
+It keeps trying. A refused sign-in or another error still opens the Connect
+sheet.
+
 ## Places and windows
 
 - **Places.** On the Mac and iPad the top of the sidebar names the place

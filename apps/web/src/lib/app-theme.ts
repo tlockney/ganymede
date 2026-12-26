@@ -3,7 +3,7 @@
  * plus an orthogonal appearance setting (System, Light, Dark).
  *
  * The theme catalog lives in `public/themes/catalog.json` and is shared with
- * the Apple apps (`apple/Sources/Ganymede/AppTheme.swift`). In the Mac, iPad
+ * the Apple apps (`apps/apple/Sources/Ganymede/AppTheme.swift`). In the Mac, iPad
  * and iPhone apps the app owns the setting: it injects `window.ganymedeTheme`
  * before the page loads and calls `window.ganymedeSetTheme` when it changes.
  * In a browser the Settings sheet stores it in `localStorage`.

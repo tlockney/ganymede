@@ -1,8 +1,9 @@
 #if os(macOS)
+import AppKit
 import XCTest
 
 /// What the Mac's machine-window tests (#1199) share: the test server that
-/// `apple/scripts/run-uitests.sh` starts outside the runner's sandbox (the
+/// `apps/apple/scripts/run-uitests.sh` starts outside the runner's sandbox (the
 /// runner can't bind a port), its files through the contents API, and
 /// stopping and starting it through the script's control folder.
 ///
@@ -127,6 +128,15 @@ class MacMachineUITestCase: GanymedeUITestCase {
         try put(inFolder(path), ["type": "notebook", "format": "json", "content": notebookJSON(cells: cells)])
     }
 
+    /// Writes a notebook for the in-app TypeScript kernel, which has
+    /// `device`, in this test's folder, with `metadata` merged into its own.
+    func putInApp(_ path: String, cells: [[String: Any]], metadata: [String: Any] = [:]) throws {
+        let notebook = notebookJSON(
+            cells: cells, kernelName: "cdp-browser", kernelDisplayName: "TypeScript (cdp-kernel)",
+            metadataExtra: metadata)
+        try put(inFolder(path), ["type": "notebook", "format": "json", "content": notebook])
+    }
+
     /// Writes a text file on the machine, inside this test's folder.
     func putText(_ path: String, _ text: String) throws {
         try put(inFolder(path), ["type": "file", "format": "text", "content": text])
@@ -172,6 +182,31 @@ class MacMachineUITestCase: GanymedeUITestCase {
             }
         }
         _ = try? request("DELETE", path)
+    }
+
+    // MARK: The Mac's pasteboard
+
+    /// One pasteboard item's data by type, in `item.types`' order: an app
+    /// may paste the first type it can read, so putting an item back keeps
+    /// that order (#1223).
+    typealias SavedPasteboardItem = [(type: NSPasteboard.PasteboardType, data: Data)]
+
+    /// The general pasteboard's items, copied so a test can put them back.
+    func savePasteboard() -> [SavedPasteboardItem] {
+        (NSPasteboard.general.pasteboardItems ?? []).map { item in
+            item.types.compactMap { type in item.data(forType: type).map { (type: type, data: $0) } }
+        }
+    }
+
+    func restorePasteboard(_ saved: [SavedPasteboardItem]) {
+        let board = NSPasteboard.general
+        board.clearContents()
+        let items = saved.map { entry -> NSPasteboardItem in
+            let item = NSPasteboardItem()
+            for (type, data) in entry { item.setData(data, forType: type) }
+            return item
+        }
+        if !items.isEmpty { board.writeObjects(items) }
     }
 
     // MARK: An agent on the machine
@@ -251,7 +286,7 @@ class MacMachineUITestCase: GanymedeUITestCase {
               let token = env["UITEST_SERVER_CONTROL_TOKEN"], !token.isEmpty,
               let url = URL(string: "\(control)/\(action)")
         else {
-            throw XCTSkip("Run through apple/scripts/run-uitests.sh to stop and start the machine's server")
+            throw XCTSkip("Run through apps/apple/scripts/run-uitests.sh to stop and start the machine's server")
         }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -357,6 +392,21 @@ class MacMachineUITestCase: GanymedeUITestCase {
     func folderOnThisMac() throws -> URL {
         let root = try XCTUnwrap(remote.rootDir, "run-uitests.sh gives the server's root")
         return root.appendingPathComponent(folder, isDirectory: true)
+    }
+
+    /// Opens `name` (in this test's folder) on This Mac, in `appearance`.
+    /// `waitForRun` waits for Run to enable; a journal opening in its
+    /// journal view leaves Run dimmed on macOS 26, so its test waits for
+    /// the view control instead.
+    func openOnThisMac(
+        _ name: String, appearance: String? = nil, windowSize: String = "1000x700",
+        keepState: Bool = false, waitForRun: Bool = true
+    ) throws {
+        launchApp(
+            root: try folderOnThisMac(), appearance: appearance, openPath: name,
+            windowSize: windowSize, keepState: keepState)
+        if waitForRun { waitForNotebookOpen(timeout: 30) }
+        ensureForeground()
     }
 
     /// This test's folder's row in the Files tab.

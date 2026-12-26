@@ -10,7 +10,7 @@ import {
 } from './kernel-relay';
 
 // What the notebook page tells the Apple apps, against a fake
-// `webkit.messageHandlers`; Swift's half is tested in apple/Tests.
+// `webkit.messageHandlers`; Swift's half is tested in apps/apple/Tests.
 
 function fakeRelay() {
   const posted: unknown[] = [];

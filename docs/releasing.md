@@ -4,9 +4,10 @@ How a release is cut, what it publishes, and what to do when it fails
 partway through. One release publishes everything this repository ships,
 under one version: the `ganymede` command line tool and server, the web
 app (`ganymede-ui-X.Y.Z`), the Mac app, and the iPad and iPhone app on
-TestFlight (#1191). Before v0.24.0 the apps released separately from
-ganymede-ui, as v0.1.0 to v0.23.0; those releases and their
-`ganymede ui install --version` downloads stay where they are.
+TestFlight (#1191). The iPad and iPhone app can also go to TestFlight [by
+itself](#testflight-builds-without-a-release). Before v0.24.0 the apps
+released separately from ganymede-ui, as v0.1.0 to v0.23.0; those releases
+and their `ganymede ui install --version` downloads stay where they are.
 
 ## Order across the repositories
 
@@ -43,8 +44,8 @@ take as `CFBundleShortVersionString` from the release (`release.yml` passes
 it as `MARKETING_VERSION`; the value in `apps/apple/project.yml` is a
 placeholder, so nothing there is bumped). A round that changes any part
 releases all of it. cdp-kernel keeps its own numbers. Versions through
-0.23 are shared with ganymede-ui's releases of the same number; the next
-is 0.24.0.
+0.23 are shared with ganymede-ui's releases of the same number; 0.24.0 was
+the first from this repository alone.
 
 ## The normal path
 
@@ -58,11 +59,12 @@ is 0.24.0.
    release, and is the release's notes on GitHub.
    `apps/web/CHANGELOG.md` is the apps' release notes: this release's
    section holds the pull requests that changed `apps/` (git-cliff with
-   `--include-path 'apps/**'`), prepended above the sections ganymede-ui's
-   releases wrote. The Mac app's update feed shows it as the notes of
-   the update, and falls back to the root section when it has no pull
-   requests. TestFlight's "What to Test" notes are made from git history
-   instead (below).
+   `--include-path 'apps/**'`). Each release prepends its section to both
+   files (`scripts/prepend-changelog.sh`), so older sections stay as they
+   were, hand-added lines included. The Mac app's update feed shows the
+   apps' section as the notes of the update, and falls back to the root
+   section when it has no pull requests. TestFlight's "What to Test" notes
+   are made from git history instead (below).
 
    Before merging it, remove the docs' "Unreleased" notes on that branch
    ([Development](development.md#this-site)): the release ships everything
@@ -153,12 +155,9 @@ docker run --rm ghcr.io/tlockney/ganymede:X.Y.Z ganymede --version
 ```
 
 The landing page's Mac download button finds the newest
-`Ganymede-macOS-X.Y.Z.zip` by itself: in this repository's latest release,
-else in ganymede-ui's latest, so it works before the first combined release.
-Its static links still name ganymede-ui's releases, with an `Unreleased` marker
-comment in `site/index.html`; after the first combined release, point them
-at this repository's. After a release
-that changes how the apps look, re-shoot the app screenshots
+`Ganymede-macOS-X.Y.Z.zip` in this repository's latest release by itself;
+without an answer it stays a link to this repository's release page. After a
+release that changes how the apps look, re-shoot the app screenshots
 ([Development](development.md#app-screenshots)).
 
 ### Manual runs
@@ -366,18 +365,13 @@ never offers it. Every install defaults to **Release channel: Releases**
 switches the updater to `releases/download/main-build/appcast.xml`.
 
 Sparkle compares build numbers part by part, so a main build is numbered
-`<base>.<run number>` (for example `47.474`), where `<base>` is the
-`sparkle:version` of the latest release's `appcast.xml`: this repository's or,
-only while this repository's latest release has none (the download 404s; any
-other failure fails the build), ganymede-ui's. Dropping that fallback after the
-first app release is #1197. The main build is above the release (`47`), so it
-isn't offered that release; above the main builds before it; and below the
-next release (`<base>` is then a run number of `release.yml`'s, in the
-hundreds, such as `474`), which is offered when switching back to
-**Releases**. Macs on **Bleeding edge** run ganymede-ui's main builds, the
-last of which is `46.502`; the base from ganymede-ui's latest release, `47`, is
-above `46`, so every `47.N` sorts above it, and ganymede-ui is frozen. The version the build
-shows is `apps/web/package.json`'s, with the build number appended in
+`<base>.<run number>` (for example `501.52`), where `<base>` is the
+`sparkle:version` of this repository's latest release's `appcast.xml`, a run
+number of `release.yml`'s (`501` for v0.24.0). The build fails if it can't
+download that file or find the number in it. The main build is above that
+release, so it isn't offered it; above the main builds before it; and below the
+next release, which is offered when switching back to **Releases**. The version
+the build shows is `apps/web/package.json`'s, with the build number appended in
 Settings. Release tooling reads `releases/latest` and `v*` tags only, so it
 ignores `main-build`.
 
@@ -428,7 +422,8 @@ whose title starts with "Mac" (not "Mac and ...") are left out; with
 nothing left the notes say "No changes to the app." The notes end with
 `Built from <commit>.`; the next run reads that line from the newest
 earlier build to know where to start, and without one starts at the
-last `v*` tag. To preview the notes for your
+last `v*` tag. On a branch, a merge of `main` is replaced by the changes of
+`main` that it brought in. To preview the notes for your
 checkout, run `node apps/web/scripts/testflight-notes.mjs --print [<since>]`.
 
 If only that step fails, the build is on TestFlight without notes: the
@@ -484,6 +479,58 @@ publishing run uploads; App Store Connect rejects a build number it already
 has for the version, and a rerun keeps its run number, so if the `ios` job
 uploaded and a later step or job failed, rerunning the job fails at the
 upload (below).
+
+### TestFlight builds without a release
+
+To put the current `main`, or a branch, on TestFlight by itself, run the
+"TestFlight build" workflow (`apple-testflight.yml`): Actions › TestFlight
+build › Run workflow, or
+
+```sh
+gh workflow run apple-testflight.yml --repo tlockney/ganymede
+gh workflow run apple-testflight.yml --repo tlockney/ganymede --ref <branch>
+gh workflow run apple-testflight.yml --repo tlockney/ganymede -f upload=false
+```
+
+It builds the iPad and iPhone app from that ref as the `ios` job does, but
+with only the XCFramework's device slice, signs it, uploads it for internal
+testing, and sets its "What to Test" notes from a second job on Linux. With
+`upload=false` it builds and signs the `.ipa`, then discards it: nothing
+goes to TestFlight and no notes are set, but the build's debug symbols and
+source maps still go to Sentry. That is enough to check the signing or the
+workflow. It makes no version bump, tag, GitHub release, changelog entry or
+other artifact. It uses the `release` environment and the secrets above, so
+a required reviewer or a limit on deployment branches there applies to it
+too. It doesn't check CI: look at the ref's checks before starting it. A
+branch cut before this workflow was added needs `main` merged into it
+first.
+
+The app's version is `apps/web/package.json`'s, and the build number is
+`<base>.<run number>`, where `<base>` is the latest release's build number,
+as for [Mac main builds](#mac-main-builds) (`scripts/apple-build-number.sh`;
+the run number is this workflow's own). That is above the release's upload
+and every earlier build from this workflow. The next release has a new
+version, so these numbers can't make its upload fail.
+
+It refuses to run unless the tree's version is the latest release's: a
+release is in progress or unfinished, or the branch is behind `main`. Wait
+for the release, or update the branch. Otherwise a build could take a number
+under a version that the release is about to upload.
+
+To retry a build job that failed, even after its upload, rerun it: a rerun
+adds the attempt to the number (`501.3.2`). App Store Connect rejects it if
+a later run has uploaded since, so start a new run then. If only the notes
+job failed, "Re-run failed jobs" sets the notes of the same build. Runs go
+one at a time, and GitHub keeps only the newest of those waiting.
+
+The next release's TestFlight notes start at the last such build of a
+commit on `main` whose notes were set, so they list only what came after it.
+A branch's build is replaced for testers by the next build from `main` or
+the next release.
+
+If a failed release run had uploaded a higher build number than the run that
+finally published, every build from this workflow is rejected as too low
+until the next release. Cut a patch release.
 
 ## When it fails
 
@@ -561,8 +608,10 @@ for it, nobody can have installed it, so move it: delete it with
 a failed run uploaded stays there; its number is below the next run's,
 so testers get the new one.
 
-The changelog sections stay as `scripts/release.sh` wrote them; the fix
-appears in the next release's notes.
+The release's notes on GitHub stay as `scripts/release.sh` wrote them,
+without the fix. The next `scripts/release.sh` adds the fix, and anything
+else merged before the tag, to this release's section of `CHANGELOG.md`
+(and `apps/web/CHANGELOG.md` if it changed `apps/`).
 
 ### The release was published, but is wrong or incomplete
 

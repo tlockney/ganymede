@@ -38,7 +38,7 @@ TypeScript kernel bundled with the apps, with no external server.
 | [Device](examples/08-device.md) | The `device` API: clipboard, haptics, dialogs, share and files |
 
 The pages are built from the notebooks in
-[ganymede-ui's examples/](https://github.com/tlockney/ganymede-ui/tree/main/examples),
-as ganymede-ui last saved them. A widget needs a running kernel, so its
+[`apps/web/examples/`](https://github.com/tlockney/ganymede/tree/main/apps/web/examples),
+as they were last saved. A widget needs a running kernel, so its
 page says so instead of showing it, and the Device notebook has no
 outputs, since its calls need the app.

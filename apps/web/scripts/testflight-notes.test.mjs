@@ -11,6 +11,7 @@ import {
   appPaths,
   builtFrom,
   changedFiles,
+  changesSince,
   client,
   formatNotes,
   parseLog,
@@ -156,6 +157,115 @@ describe('changedFiles', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+describe('changesSince', () => {
+  /** A scratch repository on `main` with one commit, tagged `base`. */
+  function repo(run) {
+    const dir = mkdtempSync(join(tmpdir(), 'testflight-changes-'));
+    let clock = 0;
+    const git = (...args) =>
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], {
+        cwd: dir,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+        // A second apart, so git's date order is the commit order.
+        env: { ...process.env, GIT_COMMITTER_DATE: `${1_700_000_000 + clock++} +0000` },
+      }).trim();
+    const commit = subject => git('commit', '-q', '--allow-empty', '-m', subject);
+    const merge = (branch, ...message) =>
+      git('merge', '-q', '--no-ff', branch, ...message.flatMap(m => ['-m', m]));
+    const subjects = base => changesSince(base, dir).map(c => c.subject);
+    try {
+      git('init', '-q');
+      git('symbolic-ref', 'HEAD', 'refs/heads/main');
+      commit('root');
+      git('tag', 'base');
+      run({ git, commit, merge, subjects });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it("lists main's changes in place of a merge of main into a branch", () => {
+    repo(({ git, commit, merge, subjects }) => {
+      git('checkout', '-q', '-b', 'x');
+      commit('branch one');
+      git('checkout', '-q', 'main');
+      commit('main one');
+      commit('main two');
+      git('checkout', '-q', 'x');
+      merge('main', "Merge branch 'main' into x");
+      commit('branch two');
+      expect(subjects('base')).toEqual(['branch two', 'main two', 'main one', 'branch one']);
+      expect(subjects(null)).toEqual(['branch two', 'main two', 'main one', 'branch one', 'root']);
+    });
+  });
+
+  it('lists each commit once when main was merged twice, however git worded it', () => {
+    repo(({ git, commit, merge, subjects }) => {
+      git('checkout', '-q', '-b', 'x');
+      commit('branch one');
+      git('checkout', '-q', 'main');
+      commit('main one');
+      git('checkout', '-q', 'x');
+      merge('main', "Merge remote-tracking branch 'origin/main' into x");
+      commit('branch two');
+      git('checkout', '-q', 'main');
+      commit('main two');
+      git('checkout', '-q', 'x');
+      merge('main', "Merge branch 'main' of github.com:o/r into x");
+      expect(subjects('base')).toEqual(['main two', 'main one', 'branch two', 'branch one']);
+    });
+  });
+
+  it('lists a commit with one parent as it is, though titled as a merge of main', () => {
+    repo(({ git, commit, subjects }) => {
+      git('checkout', '-q', '-b', 'x');
+      commit('branch one');
+      commit("Merge branch 'main' into x");
+      commit('branch two');
+      const listed = ['branch two', "Merge branch 'main' into x", 'branch one'];
+      expect(subjects('base')).toEqual(listed);
+      expect(subjects(null)).toEqual([...listed, 'root']);
+    });
+  });
+
+  it('keeps a branch without merges as it is', () => {
+    repo(({ git, commit, subjects }) => {
+      git('checkout', '-q', '-b', 'x');
+      commit('branch one');
+      commit('branch two');
+      expect(subjects('base')).toEqual(['branch two', 'branch one']);
+    });
+  });
+
+  it("keeps main's history, with a pull request merge as one entry", () => {
+    repo(({ git, commit, merge, subjects }) => {
+      commit('Squashed (#1)');
+      git('checkout', '-q', '-b', 'x');
+      commit('inside the pull request');
+      git('checkout', '-q', 'main');
+      merge('x', 'Merge pull request #2 from o/x', 'A merged change');
+      expect(subjects('base')).toEqual(['A merged change (#2)', 'Squashed (#1)']);
+    });
+  });
+
+  it('stops at 30 without a base, merged changes included', () => {
+    repo(({ git, commit, merge, subjects }) => {
+      git('checkout', '-q', '-b', 'x');
+      commit('branch one');
+      git('checkout', '-q', 'main');
+      for (let i = 1; i <= 31; i++) commit(`main ${i}`);
+      git('checkout', '-q', 'x');
+      merge('main', "Merge branch 'main' into x");
+      const listed = subjects(null);
+      expect(listed).toHaveLength(30);
+      expect(listed[0]).toBe('main 31');
+      expect(listed[29]).toBe('main 2');
+    });
+    // Over 60 git processes.
+  }, 30_000);
 });
 
 describe('appChanges', () => {

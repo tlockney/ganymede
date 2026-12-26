@@ -165,6 +165,7 @@ describe('native', () => {
   it('runs find-in-notebook with a query, and clears it with none (#879)', () => {
     expect(PAGE_COMMANDS['find-in-notebook']).toBe('arg');
     expect(PAGE_COMMANDS['window-active']).toBe('arg');
+    expect(PAGE_COMMANDS['on-screen-keyboard']).toBe('arg');
     expect(PAGE_COMMANDS['review-recovery']).toBe('');
   });
 
@@ -368,6 +369,15 @@ describe('native', () => {
     expect(fileMove(JSON.stringify({ from: 'moons', to: null }))).toEqual({
       from: 'moons',
       to: null,
+    });
+    expect(fileMove(JSON.stringify({ from: 'a', to: 'b', at: 5 }))).toEqual({
+      from: 'a',
+      to: 'b',
+      at: 5,
+    });
+    expect(fileMove(JSON.stringify({ from: 'a', to: 'b', at: 'x' }))).toEqual({
+      from: 'a',
+      to: 'b',
     });
     expect(fileMove(JSON.stringify({ from: '', to: null }))).toBeNull();
     expect(fileMove(JSON.stringify({ from: 'a' }))).toBeNull();

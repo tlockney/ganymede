@@ -372,7 +372,7 @@ final class AppModel {
         if server != nil { stopThisMacTrust() }
         #endif
         guard let web = Bundle.main.url(forResource: "web", withExtension: nil) else {
-            error = "The app bundle has no web folder; build it with apple/scripts/bootstrap.sh."
+            error = "The app bundle has no web folder; build it with apps/apple/scripts/bootstrap.sh."
             return
         }
         #if os(macOS)
@@ -473,9 +473,10 @@ final class AppModel {
             #endif
             let old = server
             server = nil
-            // The same port as last time keeps the page's origin, and with
-            // it the web app's saved state in local storage.
-            let saved = defaults.integer(forKey: Keys.port)
+            // The page's origin includes the port, and the web app's saved
+            // state (local storage, agent sessions) belongs to the origin:
+            // ask for the port it has been on (#1226).
+            let ports = ServerPorts.candidates(in: defaults, replacing: old?.url.port)
             // On a Default-QoS queue, not in a task: the call waits on the
             // server's Rust threads, which run at Default, and a
             // user-initiated thread waiting on them is a priority
@@ -486,7 +487,7 @@ final class AppModel {
             let result: Result<ServerHost, Error> = await withCheckedContinuation { done in
                 Self.serverQueue.async {
                     old?.stop()
-                    done.resume(returning: Result { try AppModel.launch(launched, saved) })
+                    done.resume(returning: Result { try AppModel.launch(launched, ports) })
                 }
             }
             #else
@@ -511,7 +512,7 @@ final class AppModel {
                     config["mounts"] = mounts
                     return await withCheckedContinuation { done in
                         Self.serverQueue.async {
-                            done.resume(returning: Result { try AppModel.launch(config, saved) })
+                            done.resume(returning: Result { try AppModel.launch(config, ports) })
                         }
                     }
                 }
@@ -544,7 +545,7 @@ final class AppModel {
                 startEmbeddedBridge(for: host.url, root: launchedRoot, version: serverVersion)
                 #endif
                 if let port = host.url.port {
-                    defaults.set(port, forKey: Keys.port)
+                    ServerPorts.record(port, in: defaults)
                 }
                 #if os(macOS)
                 if let name = tailnetName, let port = host.url.port {
@@ -571,15 +572,12 @@ final class AppModel {
         }
     }
 
-    /// Starts a server on `saved`, or any free port when that one is taken.
+    /// Starts a server on the first of `ports` that is free (`ServerPorts`).
     private nonisolated static func launch(
-        _ config: [String: any Sendable], _ saved: Int
+        _ config: [String: any Sendable], _ ports: [Int]
     ) throws -> ServerHost {
-        let host: ServerHost
-        if saved > 0, let onSaved = try? ServerHost(config: config.merging(["port": saved]) { $1 }) {
-            host = onSaved
-        } else {
-            host = try ServerHost(config: config.merging(["port": 0]) { $1 })
+        let host = try ServerPorts.open(onFirstOf: ports) { port in
+            try ServerHost(config: config.merging(["port": port]) { $1 })
         }
         // A new server has no observer, so each start sets it. The server
         // listens from `ServerHost(config:)`, so a client on the saved port
@@ -1928,25 +1926,6 @@ final class AppModel {
         tunnelLifecycle.sceneBecameActive()
     }
 
-    /// Foreground activation for auxiliary iPad scenes (`TerminalScene`,
-    /// `EditorScene`): cancels pending background tunnel teardown, resumes
-    /// paused SSH tunnels, ensures the local server is started if cold-launched
-    /// directly into an auxiliary scene, and probes/restarts the local server if
-    /// iOS closed its socket while suspended (#707, #1002, #1035, #1066).
-    func auxiliarySceneBecameActive() {
-        tunnelLifecycle.auxiliarySceneBecameActive(
-            startServerIfNeeded: { [self] in startIfNeeded() },
-            resumeServerIfNeeded: { [self] in await resumeServerIfNeeded() }
-        )
-    }
-
-    /// Requests pausing shared SSH tunnels when a scene without a notebook save
-    /// pass (such as an iPad auxiliary `TerminalScene` or `EditorScene`) enters
-    /// `.background` (#1066).
-    func sceneEnteredBackground() {
-        tunnelLifecycle.sceneEnteredBackground()
-    }
-
     /// Runs an asynchronous background save (such as a dirty `EditorWindow`
     /// document) while holding off shared SSH tunnel suspension until it
     /// completes, times out, or iOS expires the background task (#707, #1066).
@@ -2026,7 +2005,6 @@ final class AppModel {
     private enum Keys {
         static let root = "rootFolder"
         static let bookmark = "rootFolderBookmark"
-        static let port = "serverPort"
         static let examplesAdded = "examplesAdded"
     }
 }

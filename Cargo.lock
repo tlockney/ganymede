@@ -1101,7 +1101,7 @@ dependencies = [
 
 [[package]]
 name = "ganymede-api"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "async-trait",
  "futures",
@@ -1120,7 +1120,7 @@ dependencies = [
 
 [[package]]
 name = "ganymede-cli"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1153,7 +1153,7 @@ dependencies = [
 
 [[package]]
 name = "ganymede-contents"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -1177,7 +1177,7 @@ dependencies = [
 
 [[package]]
 name = "ganymede-documents"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "ganymede-nbformat",
  "serde_json",
@@ -1189,7 +1189,7 @@ dependencies = [
 
 [[package]]
 name = "ganymede-engine"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "async-trait",
  "ganymede-exec",
@@ -1205,7 +1205,7 @@ dependencies = [
 
 [[package]]
 name = "ganymede-exec"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -1220,7 +1220,7 @@ dependencies = [
 
 [[package]]
 name = "ganymede-ffi"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1237,7 +1237,7 @@ dependencies = [
 
 [[package]]
 name = "ganymede-gateway"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1260,7 +1260,7 @@ dependencies = [
 
 [[package]]
 name = "ganymede-host"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "async-trait",
  "ganymede-kernel-host",
@@ -1274,7 +1274,7 @@ dependencies = [
 
 [[package]]
 name = "ganymede-kernel-host"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1296,7 +1296,7 @@ dependencies = [
 
 [[package]]
 name = "ganymede-lsp"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "ganymede-kernel-host",
  "jiff",
@@ -1312,7 +1312,7 @@ dependencies = [
 
 [[package]]
 name = "ganymede-nbformat"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "base64 0.23.1",
  "pulldown-cmark",
@@ -1325,7 +1325,7 @@ dependencies = [
 
 [[package]]
 name = "ganymede-protocol"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -1341,7 +1341,7 @@ dependencies = [
 
 [[package]]
 name = "ganymede-server"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1394,7 +1394,7 @@ dependencies = [
 
 [[package]]
 name = "ganymede-terminals"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "jiff",
  "portable-pty",
@@ -2488,9 +2488,9 @@ checksum = "5be167a7af36ee22fe3115051bc51f6e6c7054c9348e28deb4f49bd6f705a315"
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkg-config"
@@ -3010,9 +3010,9 @@ dependencies = [
 
 [[package]]
 name = "rustix"
-version = "1.1.5"
+version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "891efababe418670775f199f0d233d84843c227a0949a883ce15b37c78d6629d"
+checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
 dependencies = [
  "bitflags 2.13.2",
  "errno",
@@ -3132,9 +3132,9 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "saa"
-version = "5.6.2"
+version = "5.6.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bd85992a680de788217d9c70b74aa7685b108cf1aba02f728fb27f1b27199ad1"
+checksum = "be523773472ef1cc4a10345071a6ea2f9ca31d3711cce0be4ae99b0ac5b5d2d1"
 
 [[package]]
 name = "same-file"

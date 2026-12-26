@@ -37,6 +37,9 @@ enum UITestHarness {
         let openPath: String?
         let windowSize: CGSize?
         let keepState: Bool
+        /// `--uitest-reopen-off`: starts with Settings › General's "Reopen
+        /// notebooks" off (#1224).
+        let reopenOff: Bool
         let includeExamples: Bool
         /// `--uitest-max-live-webviews N`: how many iPad tabs keep a live web
         /// view, so a test can put a tab to sleep with one more open (#1211).
@@ -48,11 +51,21 @@ enum UITestHarness {
         /// starts muted under that name (`KernelHost.mutes`,
         /// ganymede-ui#1222), so a test finds its Unmute buttons.
         let muteThisDevice: String?
+        /// `--uitest-kernel-log <path>`: `KernelTrace` also appends its lines
+        /// to this file, outside the root so it isn't in the sidebar (#1249).
+        let kernelLog: URL?
         /// `--uitest-no-focused-menu-values`: the iPad scene publishes no
         /// focused page, Zen toggles or tab commands to the menus, as after a
         /// first launch (#1348, #1456), so a test runs the menu's fallbacks
         /// every time.
         var withholdsFocusedMenuValues = false
+        /// `--uitest-drop-scene-tabs`: the iPad scene ignores its own saved
+        /// tabs, as after the app was swiped away (#1225).
+        var dropsSceneTabs = false
+        /// `--uitest-late-park <seconds>`: how long after a notebook screen
+        /// is dismantled the iPhone's second park of its page runs, in place
+        /// of 0.6 s, so a test reopens the notebook before it (#1274).
+        var latePark: TimeInterval?
         let suiteName: String
 
         var configDirectory: URL {
@@ -101,6 +114,10 @@ enum UITestHarness {
         let appearance = value(after: "--uitest-appearance")
             .flatMap { Appearance(rawValue: $0.lowercased()) }
 
+        let latePark = value(after: "--uitest-late-park")
+            .flatMap { TimeInterval($0) }
+            .flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+
         return Config(
             root: root,
             stateDirectory: stateURL,
@@ -112,19 +129,40 @@ enum UITestHarness {
             openPath: value(after: "--uitest-open"),
             windowSize: value(after: "--uitest-window-size").flatMap(parseSize),
             keepState: arguments.contains("--uitest-keep-state"),
+            reopenOff: arguments.contains("--uitest-reopen-off"),
             includeExamples: arguments.contains("--uitest-examples"),
             maxLiveWebViews: value(after: "--uitest-max-live-webviews").flatMap(Int.init),
             // `--uitest-menu-keys '{"toggle-zen":"Accel Alt Y"}'`: the keys the
             // person would have set in Settings › Shortcuts.
             userMenuKeys: UserMenuKeys.decode(value(after: "--uitest-menu-keys").map { Data($0.utf8) }),
             muteThisDevice: value(after: "--uitest-mute-this-device"),
+            kernelLog: value(after: "--uitest-kernel-log").map { URL(fileURLWithPath: $0, isDirectory: false) },
             withholdsFocusedMenuValues: arguments.contains("--uitest-no-focused-menu-values"),
+            dropsSceneTabs: arguments.contains("--uitest-drop-scene-tabs"),
+            latePark: latePark,
             suiteName: "com.ganymede-server.Ganymede.uitesting.\(digest)"
         )
     }
 
     /// Whether the iPad scene withholds its focused menu values (#1348).
     static var withholdsFocusedMenuValues: Bool { active?.withholdsFocusedMenuValues == true }
+
+    /// Whether the iPad scene ignores its own saved tabs (#1225).
+    static var dropsSceneTabs: Bool { active?.dropsSceneTabs == true }
+
+    /// The delay of the iPhone's late park under `--uitest-late-park`
+    /// (#1274); `nil` without it.
+    static var latePark: TimeInterval? { active?.latePark }
+
+    /// Writes `late-park.txt` in the test's root once the late park has run
+    /// under `--uitest-late-park`: `shown` if it left the page on screen,
+    /// else `hidden` (#1274). The test waits for the file, so a failed write
+    /// fails it.
+    static func recordLatePark(shown: Bool) {
+        guard let root = active?.root else { return }
+        try? Data((shown ? "shown" : "hidden").utf8).write(
+            to: root.appendingPathComponent("late-park.txt", isDirectory: false), options: .atomic)
+    }
 
     /// Under `-UITesting`, appends `line` to `menu-commands.log` in the
     /// test's root, which the simulator shares with the test: what a menu
@@ -534,6 +572,9 @@ enum UITestHarness {
             defaults.set(true, forKey: "examplesAdded")
         }
         defaults.set(false, forKey: "NSQuitAlwaysKeepsWindows")
+        #if os(macOS)
+        if config.reopenOff { ReopenWindows.set(false, in: defaults) }
+        #endif
         // Keys for the app's commands (#1169), in the isolated defaults the
         // `UserMenuKeyStore` reads under `-UITesting`, never the real ones.
         if !config.userMenuKeys.isEmpty {

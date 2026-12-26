@@ -1,7 +1,7 @@
 # Deploying
 
 The app is a static site: `npm run build` writes it to `dist/`, and each
-[release](https://github.com/tlockney/ganymede-ui/releases) ships the same
+[Ganymede release](https://github.com/tlockney/ganymede/releases) ships the same
 files as `ganymede-ui-X.Y.Z.zip` and `.tar.gz`, which unpack to one
 `ganymede-ui-X.Y.Z/` directory. It has to be served at the root of its
 origin (`/`): its service worker, which also relays in-browser kernels' file
@@ -25,11 +25,12 @@ ganymede ui                                     # serve it and open it in the br
 installed app as `--static-dir`; see
 [Ganymede's app page](https://ganymede-server.com/docs/app). By hand,
 download `ganymede-ui-X.Y.Z.zip` from a
-[release](https://github.com/tlockney/ganymede-ui/releases), unzip it,
+[Ganymede release](https://github.com/tlockney/ganymede/releases) (0.23
+and earlier: [ganymede-ui's](https://github.com/tlockney/ganymede-ui/releases)), unzip it,
 and run `ganymede serve --static-dir /path/to/ganymede-ui-X.Y.Z`.
 
-Or, from a checkout of this repository: `npm ci && npm run build`, then
-`ganymede serve --static-dir dist`.
+Or, from a checkout of this repository: `cd apps/web && npm ci && npm run build`,
+then `ganymede serve --static-dir dist`.
 
 Open the URL `ganymede serve` prints (`http://127.0.0.1:8888/?token=…`).
 The server trades the token for a login cookie and sets the `_xsrf` cookie
@@ -68,7 +69,7 @@ HTTPS (browsers block mixed content, except `localhost`), so a remote server
 normally sits behind a TLS proxy; Ganymede's
 [security page](https://ganymede-server.com/docs/security) covers that, and
 listening beyond loopback. The server URL is saved in the browser and the
-token only for the tab; see [Where your data lives](https://github.com/tlockney/ganymede-ui#where-your-data-lives).
+token only for the tab; see [Where your data lives](../README.md#where-your-data-lives).
 
 To try this on one machine:
 

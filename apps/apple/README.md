@@ -21,8 +21,10 @@ it. The iPad and iPhone app is built from the same sources as the Mac's
   restarting the server). The web view loads the URL; the token becomes a
   login cookie.
 
-- It reuses the last port, so the page keeps its origin and ganymede-ui
-  its saved state.
+- It keeps to one port, so the page keeps its origin and ganymede-ui its
+  saved state. When that port is taken as the app starts, it uses another
+  until it quits, restarts of the server included, and a later launch goes
+  back once it is free.
 - Opened from the Finder, the app takes `PATH` from your login shell, so
   kernelspecs that run `node`, `deno` or `python3` start.
 - The window's sidebar, toolbar, custom tab strip, status bar, menus,
@@ -112,7 +114,8 @@ testers (`release.yml`'s `ios` job, set up as
 [docs/releasing.md](../../docs/releasing.md#the-ipad-and-iphone-app-testflight)
 says). Members of the team's internal testing group install it with the
 TestFlight app. TestFlight builds expire after 90 days; the next upload
-replaces them.
+replaces them. A build can also be uploaded
+[without a release](../../docs/releasing.md#testflight-builds-without-a-release).
 
 ## Build
 
@@ -186,16 +189,16 @@ The first build asks you to trust SwiftTerm's build plugin
 Trust & Enable. From the command line, `-skipPackagePluginValidation`
 does the same.
 
-The Swift packages' exact commits are in `apple/Package.resolved`, which
+The Swift packages' exact commits are in `apps/apple/Package.resolved`, which
 `bootstrap.sh` copies into the project; CI and release builds use only
 those (`-onlyUsePackageVersionsFromResolvedFile`). After changing
-`packages` in `project.yml`, run `apple/scripts/update-packages.sh` and
+`packages` in `project.yml`, run `apps/apple/scripts/update-packages.sh` and
 commit the new `Package.resolved`.
 
 From the command line:
 
 ```sh
-xcodebuild test -project apple/Ganymede.xcodeproj -scheme Ganymede \
+xcodebuild test -project apps/apple/Ganymede.xcodeproj -scheme Ganymede \
   -destination platform=macOS -skipPackagePluginValidation -onlyUsePackageVersionsFromResolvedFile \
   CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
 ```
@@ -203,7 +206,7 @@ xcodebuild test -project apple/Ganymede.xcodeproj -scheme Ganymede \
 For an iPad simulator, name one from `xcrun simctl list devices`:
 
 ```sh
-xcodebuild test -project apple/Ganymede.xcodeproj -scheme Ganymede-iOS \
+xcodebuild test -project apps/apple/Ganymede.xcodeproj -scheme Ganymede-iOS \
   -destination 'platform=iOS Simulator,name=iPad Air 11-inch (M3)' \
   -skipPackagePluginValidation -onlyUsePackageVersionsFromResolvedFile \
   CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
@@ -211,16 +214,16 @@ xcodebuild test -project apple/Ganymede.xcodeproj -scheme Ganymede-iOS \
 
 UI tests (`GanymedeUITests` on macOS, `GanymedeUITests-iOS` on iPad and iPhone
 Simulators) and automated dark/light Fremont Bridge screenshot captures live
-under `apple/Tests/GanymedeUITests/` and run via dedicated schemes/test plans
+under `apps/apple/Tests/GanymedeUITests/` and run via dedicated schemes/test plans
 (kept out of pull-request CI checks; scheduled nightly via
 `.github/workflows/apple-ui-tests.yml`):
 
 ```sh
-apple/scripts/run-uitests.sh all
-apple/scripts/capture-screenshots.sh apple/build/screenshots
+apps/apple/scripts/run-uitests.sh all
+apps/apple/scripts/capture-screenshots.sh apps/apple/build/screenshots
 ```
 
-Under `-UITesting` the app's pages (the API reference's too) and its kernel page each use a WebKit data store of the test's own (`UITestHarness.pageDataStore()`, `kernelDataStore()`), so the tests leave no cache in the installed app's website data or kernel store. `run-uitests.sh` checks after a macOS run that no `127.0.0.1` origin was added to the default store and that at most 4 test stores remain (the last two launches'). Removing old ports' data in normal use is #1523.
+Under `-UITesting` the app's pages (the API reference's too) and its kernel page each use a WebKit data store of the test's own (`UITestHarness.pageDataStore()`, `kernelDataStore()`), so the tests leave no cache in the installed app's website data or kernel store. `run-uitests.sh` checks after a macOS run that no `127.0.0.1` origin was added to the default store and that at most 4 test stores remain (the last two launches'). Removing old ports' data in normal use is #1255.
 
 To run some tests on CI, for example a flaky one, dispatch Apple UI tests on a
 branch (a dispatch from a branch needs the workflow file on `main`) with `platform`, `only_testing` (test classes or `Class/method`) and
@@ -232,7 +235,7 @@ gh workflow run apple-ui-tests.yml --ref my-branch -f platform=ipad \
 ```
 
 Locally, `UITEST_ONLY=IOSZenUITests UITEST_ITERATIONS=5
-apple/scripts/run-uitests.sh ipad` does the same.
+apps/apple/scripts/run-uitests.sh ipad` does the same.
 
 The nightly run, and a dispatch with `platform=all`, run one job per
 platform (macOS, iPad, iPhone) in parallel, each with its own timeout;
@@ -248,19 +251,14 @@ without per-run authentication prompts (`sudo DevToolsSecurity -enable` and
 
 ## Download
 
-Since 0.3.0, each
-[ganymede-ui release](https://github.com/tlockney/ganymede-ui/releases)
+From 0.24.0, each
+[Ganymede release](https://github.com/tlockney/ganymede/releases)
 attaches `Ganymede-macOS-<version>.zip`: an Apple silicon app signed with a
 Developer ID, notarized, and stapled. Unzip it, move `Ganymede.app` to
 Applications, and open it; Gatekeeper opens it without a warning.
 `release.yml` builds it with `scripts/release-app.sh`
-([docs/releasing.md](../../docs/releasing.md)).
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release. From the first release built from this repository, the zip is
-> attached to [Ganymede's release](https://github.com/tlockney/ganymede/releases)
-> and the app's feed is that release's.
+([docs/releasing.md](../../docs/releasing.md)). Versions 0.3.0 to 0.23 are on
+[ganymede-ui's releases](https://github.com/tlockney/ganymede-ui/releases).
 
 The latest build of `main` is always at
 [`main-build`](https://github.com/tlockney/ganymede/releases/tag/main-build):

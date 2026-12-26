@@ -11,6 +11,17 @@
  */
 export type Launch = { open?: string; dir: string; console?: 'duckdb'; session?: string };
 
+declare global {
+  interface Window {
+    /**
+     * Set by the Mac app before the page loads, on the one load of a restored
+     * tab whose notebook moved while the app was closed (#1224). Never read
+     * from the URL, which a link in a notebook's output can choose.
+     */
+    ganymedeMoved?: unknown;
+  }
+}
+
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 /** Whether a path has a `.` or `..` segment (or its percent-encoded form). */
@@ -104,4 +115,20 @@ export function isReload(): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * The move of the notebook this launch opens (`window.ganymedeMoved`,
+ * `{from, to, at}`): the path it had before and, if given, when; nothing
+ * unless `to` is exactly `open`. Pure.
+ */
+export function launchMove(
+  moved: unknown,
+  open: string | undefined,
+): { from: string; at?: number } | undefined {
+  const { from, to, at } = (moved ?? {}) as { from?: unknown; to?: unknown; at?: unknown };
+  if (!open || typeof from !== 'string' || typeof to !== 'string') return undefined;
+  const path = clean(from);
+  if (clean(to) !== open || !path || path === open) return undefined;
+  return Number.isFinite(at) ? { from: path, at: at as number } : { from: path };
 }

@@ -552,7 +552,7 @@ final class LinkOpener {
 
 /// The text files open for editing in every window (#640): a folder
 /// switch restarts the one server they all save through, so it waits
-/// until none is open. Each window or editor scene reports its own.
+/// until none is open. Each window reports its own.
 @MainActor
 final class OpenTextFiles {
     static let shared = OpenTextFiles()
