@@ -468,6 +468,13 @@ enum AgentEmbeddedCode {
 
     // MARK: - What is still open at the end
 
+    /// The JavaScript keywords an expression follows, so a `/` after one
+    /// starts a regex.
+    private static let beforeRegex: Set<String> = [
+        "return", "typeof", "case", "in", "of", "instanceof", "delete", "void", "new", "do", "else", "throw",
+        "await", "yield", "default", "extends",
+    ]
+
     /// The text that closes the strings, templates, holes and brackets left
     /// open where `units` ends; empty when nothing is open.
     static func closers(_ units: [UInt16], python: Bool) -> String {
@@ -480,7 +487,28 @@ enum AgentEmbeddedCode {
         var index = 0
         var escaped = false
         var significant: UInt16 = 0
+        // The last word read, and what was significant before it.
+        var word = 0..<0
+        var beforeWord: UInt16 = 0
         func at(_ i: Int) -> UInt16 { i < units.count ? units[i] : 0 }
+        /// Where the regex that starts at `start` has its closing `/`, or its
+        /// line or the text ends first.
+        func regexEnd(_ start: Int) -> Int {
+            var end = start + 1
+            var inClass = false
+            while end < units.count, units[end] != 0x0A, inClass || units[end] != 0x2F {
+                if units[end] == 0x5C { end += 1 }
+                else if units[end] == 0x5B { inClass = true }
+                else if units[end] == 0x5D { inClass = false }
+                end += 1
+            }
+            return end
+        }
+        /// Whether that is a `/` of its own, not a tag's (`</p>`, `<br/>`).
+        func closes(_ start: Int) -> Bool {
+            let end = regexEnd(start)
+            return at(end) == 0x2F && units[end - 1] != 0x3C && at(end + 1) != 0x3E
+        }
         while index < units.count {
             let unit = units[index]
             if case let .string(quote, count, holes)? = stack.last {
@@ -528,16 +556,13 @@ enum AgentEmbeddedCode {
             // quote in it opens nothing.
             // Not in `</b>` or `/>`, which are JSX.
             if !python, unit == 0x2F, at(index + 1) != 0x3E, index == 0 || units[index - 1] != 0x3C,
-               significant == 0 || "(,=:[!&|?{};+-*%<>~^".utf16.contains(significant) {
-                index += 1
-                var inClass = false
-                while index < units.count, units[index] != 0x0A, inClass || units[index] != 0x2F {
-                    if units[index] == 0x5C { index += 1 }
-                    else if units[index] == 0x5B { inClass = true }
-                    else if units[index] == 0x5D { inClass = false }
-                    index += 1
-                }
-                index += 1
+               significant == 0 || "(,=:[!&|?{};+-*%<>~^".utf16.contains(significant)
+               // Or after a keyword, which as a property's name (`a.in`) is a value.
+               // It can be a name (`of / 2`) or JSX text too, so a `/` must close it.
+               || isName(significant) && beforeWord != 0x2E && beforeWord != 0x23 // . #
+               && beforeRegex.contains(String(decoding: units[word], as: UTF16.self))
+               && closes(index) {
+                index = regexEnd(index) + 1
                 significant = 0x2F
                 continue
             }
@@ -561,7 +586,18 @@ enum AgentEmbeddedCode {
                 if case .bracket(unit, _)? = stack.last { stack.removeLast() }
             default: break
             }
-            if !isSpace(unit) { significant = unit }
+            // A space past ASCII ends a word too.
+            if !isSpace(unit), Unicode.Scalar(unit)?.properties.isWhitespace != true {
+                if isName(unit) {
+                    if word.upperBound == index {
+                        word = word.lowerBound..<(index + 1)
+                    } else {
+                        word = index..<(index + 1)
+                        beforeWord = significant
+                    }
+                }
+                significant = unit
+            }
             index += 1
         }
         var result: [UInt16] = []

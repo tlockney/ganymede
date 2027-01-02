@@ -51,6 +51,18 @@ final class AgentEmbeddedCodeTests: XCTestCase {
         XCTAssertEqual(color("red", code), palette.atom.color)
     }
 
+    func testAMixinOnACRLFLineHasNoStandIn() {
+        let code = "css`\r\n  p {\r\n  ${mixin}\r\n  color: red }\r\n`"
+        XCTAssertEqual(color("color", code), palette.property.color)
+        XCTAssertEqual(color("red", code), palette.atom.color)
+    }
+
+    func testAHoleAfterACommaKeepsItsStandIn() {
+        // Without one the declaration goes on into `if`, which is then a name.
+        let code = "html`<script>let a = 1,\n${b}\nif (a) {}</script>`"
+        XCTAssertEqual(color("if", code), palette.keyword.color)
+    }
+
     func testNestedTemplates() {
         let code = "html`<ul>${rows.map(r => html`<li>${sql`select 1`}</li>`)}</ul>`"
         XCTAssertEqual(color("ul", code), palette.tag.color)
@@ -222,6 +234,51 @@ final class AgentEmbeddedCodeTests: XCTestCase {
         for code in ["const e = <b>x</b>; const p = html`<div>a", "const e = <a b={c}/>; const p = html`<div>a"] {
             XCTAssertEqual(color("div", code, .tsx), palette.tag.color, code)
         }
+    }
+
+    func testARegexAfterAKeywordOpensNothing() {
+        for code in [
+            "return /`/.test(y);", "if (x) return /`/.test(y);", "t = typeof /`/;",
+            "switch (s) { case /`/.source: }", "t = s in /`/;", "for (c of /`/.source) ;",
+            "t = s instanceof /`/;", "delete /`/.x;", "void /`/;", "new /`/.constructor();",
+            "do /`/.test(s); while (x);", "if (x) y(); else /`/.test(s);", "throw /`/;",
+            "await /`/;", "function* f() { yield /`/; }", "return /* c */ /`/;", "return // c\n/`/;",
+            "return\u{A0}/`/;", "x.y\nreturn /`/;", "export default /`/;", "class A extends /`/.x {};",
+        ] {
+            XCTAssertEqual(color("p", after: "<", code + " const a = html`<p>x"), palette.tag.color, code)
+        }
+    }
+
+    func testASlashAfterAnotherWordDivides() {
+        // Read as a regex, which the last `/` would close, the first would
+        // take the template's opening quote.
+        for code in [
+            "q = a.in / 2;", "q = a?.of / 2;", "q = a.\n  in / 2;", "q = this.#new / 2;", "q = $return / 2;",
+            "q = returned / 2;", "q = myCase / 2;", "q = éin / 2;", "q = re turn / 2;", "q = i/**/n / 2;",
+            "q = typeof \"a\" / 2;",
+        ] {
+            XCTAssertEqual(color("p", after: "<", code + " const r = html`<p>x / y"), palette.tag.color, code)
+        }
+        // A name that is also a keyword, with no `/` that could close a regex.
+        for code in [
+            "q = of / 2; const r = html`<p>x", "q = of / 2; const r = html`<b>x</b> <p>y",
+            "q = of / 2; const r = html`<p>x\\/y", "q = of / 2; const r = html`<p>x<br/>y",
+        ] {
+            XCTAssertEqual(color("p", after: "<", code), palette.tag.color, code)
+        }
+    }
+
+    func testASlashAfterAWordInJSXTextOpensNoRegex() {
+        for code in [
+            "const a = <b>Sign in / {html`<p>x", "const a = <b>Sign in / {html`<p>x\n// a/b",
+            "const a = <b>Sign in / {html`<i>x</i>`} {html`<p>y",
+        ] {
+            XCTAssertEqual(color("p", after: "<", code, .tsx), palette.tag.color, code)
+        }
+    }
+
+    func testASlashInARegexClassDoesNotEndIt() {
+        XCTAssertEqual(color("p", after: "<", "const r = /[/`]/; const a = html`<p>x"), palette.tag.color)
     }
 
     func testOpenCSSBlocksAreClosedUpToTheLimit() {
