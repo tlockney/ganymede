@@ -68,7 +68,7 @@ struct RunCellMenu: View {
             // though the toolbar shows "Run" (#892).
             .accessibilityLabel("Run Cell")
             .accessibilityIdentifier("run-button")
-            .help("Run the selected cell and select the next (⇧↩)")
+            .help(PageTooltip.run.help(keys: PageKeyStore.shared.keys))
             .disabled(!page.state.editsCells)
 
             Divider().frame(height: 16)
@@ -101,7 +101,7 @@ struct RunCellMenu: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Interrupt")
             .accessibilityIdentifier("interrupt-button")
-            .help(MacTooltip.interrupt.help(user: UserMenuKeyStore.shared.keys))
+            .help(PageTooltip.interrupt.help(keys: PageKeyStore.shared.keys))
             .disabled(!page.state.isBusy)
         }
         .padding(.horizontal, 4)
@@ -115,7 +115,7 @@ struct RunCellMenu: View {
         }
         .labelStyle(.titleAndIcon)
         .accessibilityIdentifier("run-button")
-        .help("Run the selected cell and select the next (⇧↩)")
+        .help(PageTooltip.run.help(keys: PageKeyStore.shared.keys))
         .disabled(!page.state.notebookTakesCommands)
         #endif
     }

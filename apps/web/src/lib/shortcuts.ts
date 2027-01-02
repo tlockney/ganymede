@@ -2,7 +2,13 @@ import { IS_APPLE } from './apple-keys';
 import { CommandRegistry } from '@lumino/commands';
 import { DisposableDelegate, DisposableSet, type IDisposable } from '@lumino/disposable';
 import { PALETTE_COMMANDS, paletteRowId } from './palette-commands';
-import { canRunAppCommands, nativeChrome, postAppCommandKeys, type AppCommand } from './native';
+import {
+  canRunAppCommands,
+  nativeChrome,
+  postAppCommandKeys,
+  postPageCommandKeys,
+  type AppCommand,
+} from './native';
 
 /**
  * Every keyboard shortcut the app binds, in one table: the notebook's
@@ -328,18 +334,52 @@ export function registerAppCommands(commands: readonly AppCommand[]): void {
     for (const a of next) appById.set(a.id, { ...a, group: 'Palette' });
     notify();
   }
-  if (!next.length && !appOwnedPalette.size) lastSentKeys = '';
+  if (!next.length && !appOwnedPalette.size) {
+    lastSentKeys = '';
+    lastSentPageKeys = '';
+  }
   syncAppKeys();
 }
 
 let lastSentKeys = '';
+let lastSentPageKeys = '';
+
+/**
+ * The commands that have a native control in the apps and a key in the page
+ * (#1684): Run Cell, Trust, Notebook Access, the agent's New, the
+ * Notebook/Journal control and Interrupt.
+ */
+export const PAGE_COMMAND_KEYS = [
+  'run-and-advance',
+  'palette:trust',
+  'palette:notebook-access',
+  'palette:agent-reset',
+  'palette:toggle-journal',
+  'palette:interrupt',
+] as const;
+
+/**
+ * Tells the app the key of each of `PAGE_COMMAND_KEYS` as a tooltip writes
+ * it, `''` for none, once its list has arrived and again after a change. The
+ * key can be one no menu takes (a sequence, a function key), so it goes as
+ * text, not as a keystroke.
+ */
+function syncPageKeys(): void {
+  if (!appShortcutList.length && !appOwnedPalette.size) return;
+  const keys = Object.fromEntries(PAGE_COMMAND_KEYS.map(id => [id, keyLabel(id)]));
+  const text = JSON.stringify(keys);
+  if (text === lastSentPageKeys) return;
+  if (postPageCommandKeys(keys)) lastSentPageKeys = text;
+}
 
 /**
  * Tells the app the keys the person gave its commands: a keystroke, `''`
  * for none, `null` for the app's own. Once after the app's list arrives
- * and again whenever they change.
+ * and again whenever they change. The page's own keys go first
+ * (`syncPageKeys`).
  */
 function syncAppKeys(): void {
+  syncPageKeys();
   const keys: Record<string, string | null> = {};
   for (const a of appShortcutList) {
     if (!a.rebindable) continue;
@@ -627,11 +667,11 @@ export function formatKeys(keys: readonly string[]): string {
 export const INTERRUPT_SHORTCUTS = ['palette:interrupt', 'app:key:interrupt'] as const;
 
 /**
- * A tooltip: `label`, with the key of the first of `ids` that has one now,
- * as "Run Cell (⇧↩)"; only `label` when none does. A key the page doesn't
- * bind here (`browserOnly`, `appOwned`) is not named.
+ * The key of the first of `ids` that has one now, as a tooltip writes it
+ * ("⇧↩"); `''` when none does. A key the page doesn't bind here
+ * (`browserOnly`, `appOwned`) is not named.
  */
-export function withKeys(label: string, ...ids: readonly string[]): string {
+export function keyLabel(...ids: readonly string[]): string {
   for (const id of ids) {
     const row = lookup(id);
     if (row?.browserOnly && nativeChrome()) continue;
@@ -641,12 +681,17 @@ export function withKeys(label: string, ...ids: readonly string[]): string {
     // Lumino spaces a Mac's glyphs (⌃ ⇧ ↑), which a menu writes together,
     // and writes Return as ⏎ where a menu has ↩; the space between a
     // sequence's keystrokes stays.
-    const written = IS_MAC
+    return IS_MAC
       ? first.map(k => formatKeys([k]).replaceAll(' ', '').replaceAll('⏎', '↩')).join(' ')
       : formatKeys(first);
-    return `${label} (${written})`;
   }
-  return label;
+  return '';
+}
+
+/** A tooltip: `label`, with `keyLabel(...ids)` when there is one, as "Run Cell (⇧↩)". */
+export function withKeys(label: string, ...ids: readonly string[]): string {
+  const written = keyLabel(...ids);
+  return written ? `${label} (${written})` : label;
 }
 
 /** Whether a keydown is one of the single-keystroke bindings of `id`. */

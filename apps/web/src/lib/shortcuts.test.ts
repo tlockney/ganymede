@@ -4,6 +4,7 @@ import {
   GROUPS,
   PALETTE_SHORTCUTS,
   SHORTCUTS,
+  PAGE_COMMAND_KEYS,
   appOwnsKey,
   appShortcuts,
   bindShortcuts,
@@ -597,6 +598,8 @@ describe('the app’s own commands (#1169)', () => {
     post = vi.fn();
     vi.stubGlobal('webkit', { messageHandlers: { appCommand: { postMessage: post } } });
   };
+  const postsOf = (id: string) =>
+    post.mock.calls.map(c => c[0] as { id: string }).filter(m => m.id === id);
 
   afterEach(() => {
     registerAppCommands([]);
@@ -792,11 +795,11 @@ describe('the app’s own commands (#1169)', () => {
       try {
         registerAppCommands([owner()]);
         expect(listener).toHaveBeenCalledTimes(1);
-        expect(post).toHaveBeenCalledTimes(1);
+        expect(postsOf('app-command-keys')).toHaveLength(1);
         // The same list again changes nothing and resends nothing.
         registerAppCommands([owner()]);
         expect(listener).toHaveBeenCalledTimes(1);
-        expect(post).toHaveBeenCalledTimes(1);
+        expect(post).toHaveBeenCalledTimes(2);
       } finally {
         stop();
       }
@@ -811,6 +814,116 @@ describe('the app’s own commands (#1169)', () => {
       expect(problemWith('palette:show-shortcuts', ['Alt F6'])).toMatch(/can't be a menu key/);
       expect(problemWith('palette:show-shortcuts', ['Accel Shift ='])).toMatch(/Shift types/);
       expect(problemWith('palette:show-shortcuts', ['Accel Alt K'])).toBeUndefined();
+    });
+  });
+
+  describe('the keys of the page’s commands that the app’s controls run (#1684)', () => {
+    const zen = () => app('toggle-zen', 'Enter Zen Mode', 'Accel Ctrl Z');
+    const defaults = {
+      'run-and-advance': 'Shift+Enter',
+      'palette:trust': '',
+      'palette:notebook-access': '',
+      'palette:agent-reset': '',
+      'palette:toggle-journal': '',
+      'palette:interrupt': '',
+    };
+    const pageKeys = (keys: Partial<typeof defaults> = {}) => ({
+      id: 'page-command-keys',
+      keys: { ...defaults, ...keys },
+    });
+    const sent = () => postsOf('page-command-keys');
+
+    it('are all six, sent when the app’s list arrives', () => {
+      inApp();
+      expect(PAGE_COMMAND_KEYS).toEqual(Object.keys(defaults));
+      registerAppCommands([zen()]);
+      expect(sent()).toEqual([pageKeys()]);
+    });
+
+    it('are sent to an app that lists only the item that owns a palette row', () => {
+      inApp();
+      registerAppCommands([app('menu:keyboard-shortcuts', 'Keyboard Shortcuts', 'Accel Alt /')]);
+      expect(sent()).toEqual([pageKeys()]);
+    });
+
+    it.each(PAGE_COMMAND_KEYS)('are sent again when the key of %s changes', id => {
+      inApp();
+      registerAppCommands([zen()]);
+      const set = () => {
+        setKeys(id, [['Accel Alt K']]);
+        expect(sent().at(-1)).toEqual(pageKeys({ [id]: 'Ctrl+Alt+K' }));
+      };
+      set();
+      setKeys(id, []);
+      expect(sent().at(-1)).toEqual(pageKeys({ [id]: '' }));
+      set();
+      resetKeys(id);
+      expect(sent().at(-1)).toEqual(pageKeys());
+    });
+
+    it('are sent after a change another page made (a storage event)', () => {
+      inApp();
+      registerAppCommands([zen()]);
+      localStorage.setItem(
+        'ganymede-ui:shortcuts',
+        JSON.stringify({ 'palette:trust': [['Ctrl J']] }),
+      );
+      window.dispatchEvent(new StorageEvent('storage', { key: 'ganymede-ui:shortcuts' }));
+      expect(sent()).toEqual([pageKeys(), pageKeys({ 'palette:trust': 'Ctrl+J' })]);
+    });
+
+    it('are not sent twice for the same values', () => {
+      inApp();
+      registerAppCommands([zen()]);
+      // The app's list again, with another item; an unrelated shortcut; and
+      // one of the app's own keys, which is sent while the page's are not.
+      registerAppCommands([zen(), app('menu:open', 'Open…', 'Accel O')]);
+      setKeys('delete', [['X', 'X']]);
+      setKeys('app:toggle-zen', [['Ctrl K']]);
+      expect(sent()).toEqual([pageKeys()]);
+      expect(postsOf('app-command-keys')).toHaveLength(3);
+    });
+
+    it('are sent when the app’s own keys did not change, and with no rebindable item', () => {
+      inApp();
+      registerAppCommands([app('key:quit', 'Quit', 'Accel Q', false)]);
+      setKeys('palette:trust', [['Ctrl J']]);
+      expect(postsOf('app-command-keys')).toEqual([]);
+      expect(sent()).toEqual([pageKeys(), pageKeys({ 'palette:trust': 'Ctrl+J' })]);
+    });
+
+    it('are written as a tooltip writes them, a sequence and a function key too', () => {
+      inApp();
+      setKeys('palette:trust', [['Ctrl K', 'Ctrl L']]);
+      setKeys('palette:agent-reset', [['F6'], ['Alt N']]);
+      registerAppCommands([zen()]);
+      expect(sent()).toEqual([
+        pageKeys({ 'palette:trust': 'Ctrl+K Ctrl+L', 'palette:agent-reset': 'F6' }),
+      ]);
+      expect(withKeys('x', 'palette:trust')).toBe('x (Ctrl+K Ctrl+L)');
+      expect(withKeys('x', 'palette:agent-reset')).toBe('x (F6)');
+    });
+
+    it('are not sent before the app’s list, nor to an app that lists nothing', () => {
+      inApp();
+      setKeys('palette:trust', [['Ctrl J']]);
+      registerAppCommands([]);
+      expect(post).not.toHaveBeenCalled();
+    });
+
+    it('are forgotten with the app’s list, so the next list gets them', () => {
+      inApp();
+      registerAppCommands([zen()]);
+      registerAppCommands([]);
+      registerAppCommands([zen()]);
+      expect(sent()).toEqual([pageKeys(), pageKeys()]);
+    });
+
+    it('are not recorded as sent where there is no app to take them', () => {
+      registerAppCommands([zen()]);
+      inApp();
+      registerAppCommands([zen()]);
+      expect(sent()).toEqual([pageKeys()]);
     });
   });
 
@@ -840,7 +953,7 @@ describe('the app’s own commands (#1169)', () => {
     ]);
     // A keystroke, '' for a key taken away, null for the app's own; the
     // system's item is not sent.
-    expect(post).toHaveBeenCalledTimes(1);
+    expect(postsOf('app-command-keys')).toHaveLength(1);
     expect(post).toHaveBeenCalledWith({
       id: 'app-command-keys',
       keys: { 'toggle-zen': 'Ctrl K', 'toggle-toolbar': '', 'toggle-inspector': null },
@@ -852,7 +965,8 @@ describe('the app’s own commands (#1169)', () => {
       app('toggle-inspector', 'Show Inspector', 'Accel Alt 0'),
       app('toggle-sidebar', 'Hide Sidebar', 'Accel Ctrl S', false),
     ]);
-    expect(post).toHaveBeenCalledTimes(1);
+    // Its keys and the page's, once each.
+    expect(post).toHaveBeenCalledTimes(2);
   });
 });
 

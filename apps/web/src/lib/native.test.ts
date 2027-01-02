@@ -23,6 +23,7 @@ import {
   referenceSnippet,
   runningSessions,
   postAppCommandKeys,
+  postPageCommandKeys,
   runAppCommand,
   searchRequest,
   showAppSettings,
@@ -217,6 +218,15 @@ describe('native', () => {
     vi.stubGlobal('webkit', { messageHandlers: { appCommand: { postMessage } } });
     expect(postAppCommandKeys(keys)).toBe(true);
     expect(postMessage).toHaveBeenCalledWith({ id: 'app-command-keys', keys });
+  });
+
+  it('tells the app the keys of the page’s commands its controls run (#1684)', () => {
+    const keys = { 'run-and-advance': '⇧↩', 'palette:trust': '' };
+    expect(postPageCommandKeys(keys)).toBe(false);
+    const postMessage = vi.fn();
+    vi.stubGlobal('webkit', { messageHandlers: { appCommand: { postMessage } } });
+    expect(postPageCommandKeys(keys)).toBe(true);
+    expect(postMessage).toHaveBeenCalledWith({ id: 'page-command-keys', keys });
   });
 
   it('runs an app command through the appCommand handler, and says when there is none (#1166)', () => {

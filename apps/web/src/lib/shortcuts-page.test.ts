@@ -25,6 +25,18 @@ describe('the Settings › Shortcuts page’s hook for the app (#1169)', () => {
       true,
     );
     expect(keysFor('app:toggle-zen')).toEqual([['Accel Ctrl Z']]);
+    // The page's keys for the app's own controls (#1684).
+    expect(post).toHaveBeenCalledWith({
+      id: 'page-command-keys',
+      keys: {
+        'run-and-advance': 'Shift+Enter',
+        'palette:trust': '',
+        'palette:notebook-access': '',
+        'palette:agent-reset': '',
+        'palette:toggle-journal': '',
+        'palette:interrupt': '',
+      },
+    });
     // The keys, once, with the app's own.
     expect(post).toHaveBeenLastCalledWith({ id: 'app-command-keys', keys: { 'toggle-zen': null } });
 

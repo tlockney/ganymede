@@ -1025,7 +1025,7 @@ struct AgentNewButton: View {
         .buttonStyle(.bordered)
         .controlSize(fonts.controlSize(.mini))
         .fixedSize()
-        .help("Start a new agent conversation")
+        .help(PageTooltip.newConversation.help(keys: PageKeyStore.shared.keys))
     }
 }
 

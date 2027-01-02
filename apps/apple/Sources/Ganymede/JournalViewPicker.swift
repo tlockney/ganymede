@@ -25,6 +25,6 @@ struct JournalViewPicker: View {
         }
         .pickerStyle(.segmented)
         .accessibilityIdentifier("journal-view-picker")
-        .help("Show the notebook, or its journal view")
+        .help(PageTooltip.journalView.help(keys: PageKeyStore.shared.keys))
     }
 }

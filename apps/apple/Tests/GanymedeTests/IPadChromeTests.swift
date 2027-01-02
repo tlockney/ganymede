@@ -882,6 +882,7 @@ final class IPadChromeTests: XCTestCase {
                 .joined(separator: "\n")
         }
         let params = "page.state.runParams != true || page.state.readOnly == true)"
+        let runHelp = ".help(PageTooltip.run.help(keys: PageKeyStore.shared.keys))"
         for (path, text, control) in [
             ("Touch/IPadToolbar.swift",
              ".accessibilityIdentifier(\"run-button\")\n.disabled(!page.state.editsCells)", "the iPad's Run"),
@@ -889,14 +890,13 @@ final class IPadChromeTests: XCTestCase {
              ".accessibilityIdentifier(\"run-menu\")\n.disabled(!page.state.notebookTakesCommands)",
              "the iPad's run menu"),
             ("RunMenu.swift",
-             ".help(\"Run the selected cell and select the next (⇧↩)\")\n.disabled(!page.state.editsCells)",
+             "\(runHelp)\n.disabled(!page.state.editsCells)",
              "the Mac's Run"),
             ("RunMenu.swift",
              ".help(\"Run All, Run with Parameters, Clear All Outputs, Restart…\")\n"
                  + ".disabled(!page.state.notebookTakesCommands)", "the Mac's run menu"),
             ("RunMenu.swift",
-             ".help(\"Run the selected cell and select the next (⇧↩)\")\n"
-                 + ".disabled(!page.state.notebookTakesCommands)", "the split Run button"),
+             "\(runHelp)\n.disabled(!page.state.notebookTakesCommands)", "the split Run button"),
             ("RunMenu.swift", ".disabled(!page.state.notebookTakesCommands || \(params)", "Run with Parameters"),
             ("IPadChrome.swift",
              "$0.notebookTakesCommands && $0.runParams == true && $0.readOnly != true",

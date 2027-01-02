@@ -563,7 +563,7 @@ struct NotebookToolbar: ToolbarContent {
         if !page.state.trusted {
             ToolbarItem(placement: .primaryAction) {
                 Button { confirmTrust(page) } label: { Label("Trust", systemImage: "checkmark.shield") }
-                    .help("Trust this notebook's HTML and JavaScript outputs")
+                    .help(PageTooltip.trust.help(keys: PageKeyStore.shared.keys))
                     .accessibilityIdentifier("trust-button")
                     .disabled(!page.state.hasNotebook)
             }
@@ -573,7 +573,7 @@ struct NotebookToolbar: ToolbarContent {
             ToolbarItem(placement: .primaryAction) {
                 Button { page.run("notebook-access") } label: { Label("Access", systemImage: "lock.shield") }
                     .accessibilityIdentifier("access-button")
-                    .help("Notebook Access: this notebook asks for \(wanted.joined(separator: ", "))")
+                    .help(PageTooltip.access(wanted).help(keys: PageKeyStore.shared.keys))
             }
         }
         // The view the header names (#819), for journals or while Journal view

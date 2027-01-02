@@ -4,7 +4,7 @@ import SwiftUI
 import XCTest
 
 /// The keys the Mac's tooltips name (#1682), read from the hosted views.
-/// The keys are the fixed ones: no test here changes the person's.
+/// The person's menu keys are the fixed ones: no test here changes them.
 @MainActor
 final class TooltipTests: XCTestCase {
     func testEachTabNamesTheKeyThatSelectsIt() {
@@ -95,6 +95,29 @@ final class TooltipTests: XCTestCase {
         let shown = helps(of: AgentInspectorView(page: page, agent: page.agent), width: 340) {
             $0.contains(help)
         }
+        XCTAssertTrue(shown.contains(help), "\(shown)")
+    }
+
+    /// The button on screen names the page's key, and takes a new one (#1684).
+    func testTheAgentsNewFollowsThePagesKey() {
+        let before = PageKeyStore.shared.keys
+        // Every id, so that one with no key before gets none again.
+        defer {
+            PageKeyStore.shared.apply(
+                Dictionary(uniqueKeysWithValues: PageKeyStore.ids.map { ($0, before[$0] ?? "") }))
+        }
+        PageKeyStore.shared.apply(["palette:agent-reset": ""])
+        let words = "Start a new agent conversation"
+        let help = "\(words) (F6)"
+        var sawNoKey = false
+        let shown = helps(of: AgentNewButton {}, width: 300) { found in
+            if !sawNoKey, found.contains(words) {
+                sawNoKey = true
+                PageKeyStore.shared.apply(["palette:agent-reset": "F6"])
+            }
+            return found.contains(help)
+        }
+        XCTAssertTrue(sawNoKey, "no key at first: \(shown)")
         XCTAssertTrue(shown.contains(help), "\(shown)")
     }
 

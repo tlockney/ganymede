@@ -96,7 +96,8 @@ final class ShortcutsWebCoordinator: NSObject, WKNavigationDelegate {
 }
 
 /// The list page's `appCommand` messages (#1169): a request for the app's
-/// commands, and the keys the person gave them. Weak, since the content
+/// commands, the keys the person gave them, and the page's keys for the
+/// app's own controls (#1684). Weak, since the content
 /// controller keeps its handlers.
 private final class ShortcutsAppCommandHandler: NSObject, WKScriptMessageHandler {
     weak var coordinator: ShortcutsWebCoordinator?

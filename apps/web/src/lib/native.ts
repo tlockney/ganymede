@@ -1077,6 +1077,18 @@ export function postAppCommandKeys(keys: Record<string, string | null>): boolean
 }
 
 /**
+ * Tells the app the keys of the page's commands that its own controls run
+ * (#1684): by row id, the key as a tooltip writes it, `''` for none. False
+ * when there is no `appCommand` handler.
+ */
+export function postPageCommandKeys(keys: Record<string, string>): boolean {
+  const h = handler('appCommand');
+  if (!h) return false;
+  h.postMessage({ id: 'page-command-keys', keys });
+  return true;
+}
+
+/**
  * Whether the app runs its own commands through an `appCommand` handler
  * (#1166): the Mac and iPad apps do, and list the View commands they own in
  * the palette in place of the page's. The iPhone registers none (it has no
